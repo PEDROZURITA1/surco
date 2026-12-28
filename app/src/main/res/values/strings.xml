@@ -1,0 +1,22 @@
+<resources>
+    <string name="app_name">Surco</string>
+    <string name="notification_channel_name">Reproducción</string>
+    <string name="notification_channel_description">Controles de música de Surco</string>
+    <string name="download_channel_name">Descargas</string>
+    <string name="download_channel_description">Progreso de las descargas de Surco</string>
+    <string name="widget_description">Controles de reproducción de Surco</string>
+    <string name="widget_label">Surco</string>
+    <string name="widget_small_label">Surco compacto</string>
+    <string name="widget_tiny_label">Surco botón</string>
+    <string name="widget_no_playback">Sin reproducción</string>
+    <string name="widget_idle_hint">Abre Surco para elegir música</string>
+    <string name="widget_prev">Pista anterior</string>
+    <string name="widget_play_pause">Reproducir o pausar</string>
+    <string name="widget_next">Pista siguiente</string>
+    <string name="shortcut_favorites_short">Favoritos</string>
+    <string name="shortcut_favorites_long">Abrir tus favoritos</string>
+    <string name="shortcut_shuffle_short">Aleatorio</string>
+    <string name="shortcut_shuffle_long">Reproducir toda la biblioteca en aleatorio</string>
+    <string name="shortcut_stats_short">Estadísticas</string>
+    <string name="shortcut_stats_long">Ver estadísticas de escucha</string>
+</resources>

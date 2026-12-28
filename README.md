@@ -1,0 +1,356 @@
+# Surco
+
+Reproductor de música local para Android pensado para FLAC de alta calidad (16 y 24 bits, hasta 192 kHz). Lee la música guardada en el teléfono o en una tarjeta SD. No hay cuentas, anuncios ni rastreo. La red se usa solo en dos casos que tú activas: descargar archivos de audio o listas M3U por URL, y enviar scrobbles a Last.fm o ListenBrainz si configuras alguno de esos servicios.
+
+La versión 1.1.0 amplía la 1.0.0 con un ecualizador paramétrico que importa perfiles AutoEQ, ReplayGain, efectos de crossfeed, mono y balance, velocidad y tono, editor de letras LRC, calificaciones, listas inteligentes, mezclas automáticas, colas guardadas, hojas CUE, descargas con pausa y reanudación, copia de seguridad, scrobbling, exploración para Android Auto y tres tamaños de widget.
+
+## APK instalable
+
+| Dato | Valor |
+| --- | --- |
+| Archivo | `dist/surco-1.1.0.apk` |
+| Paquete | `com.pedro.surco` |
+| Versión | 1.1.0 (versionCode 2) |
+| Tamaño | 49 727 441 bytes (47,4 MB) |
+| Android | 10 o superior (API 29+); compilado con SDK 36 |
+| Firma | APK Signature Scheme v2, un firmante |
+| Certificado | `CN=Surco, OU=Personal, O=Pedro, C=MX` |
+| SHA-256 del certificado | `12c634b91bd9805f2a5f5be3d22d82cb7a49506045cdda996d78723464c128e6` |
+| SHA-256 del APK | `8F5FD7BF8F6B249D3A0DE5E82885961E1C95C00DC30960FA9E0FAB038F1BEF6B` |
+
+La compilación de depuración usa el paquete `com.pedro.surco.debug` y puede convivir con la release en el mismo dispositivo. La 1.1.0 está firmada con la misma clave que la 1.0.0: se instala encima con `adb install -r` o abriendo el APK, y conserva biblioteca, ajustes y colecciones.
+
+## Instalación y primer arranque
+
+1. Copia `dist/surco-1.1.0.apk` al teléfono y ábrelo, o instálalo por cable con `adb install dist\surco-1.1.0.apk`. Si el sistema lo pide, permite instalar aplicaciones desconocidas para el explorador de archivos que uses.
+2. Al abrir Surco por primera vez aparece una presentación breve. En la pantalla de permisos pulsa «Conceder acceso a archivos»: se abre un ajuste del sistema con la opción «Permitir acceso a todos los archivos» (en algunos teléfonos aparece en inglés como *Allow access to manage all files*). Actívala y vuelve atrás.
+3. Pulsa «Empezar a escuchar». Surco recorre el almacenamiento, lee las etiquetas y muestra las pistas encontradas. Si hay tarjeta SD, también la revisa.
+4. Las notificaciones son opcionales. Si las permites, los controles de reproducción aparecen en la barra de estado y en la pantalla de bloqueo.
+
+En Android 10 el permiso se pide como lectura y escritura de almacenamiento; el editor de etiquetas y las descargas lo necesitan para escribir en `Music/Surco`.
+
+## Qué incluye
+
+### Reproducción
+
+Motor Media3/ExoPlayer 1.8.1 con `MediaSessionService`: cola de reproducción, aleatorio, repetir, controles en la notificación, en la pantalla de bloqueo y en los botones multimedia. Decodifica FLAC, MP3, M4A/AAC, OGG, Opus, WAV y AIFF. En FLAC se probaron archivos de 16/44.1, 24/96 y 24/192.
+
+El paso de una pista a la siguiente es continuo (gapless): ExoPlayer encadena la decodificación dentro de la misma sesión de audio sin pausas ni rebuffering. En la prueba de transición de la 1.0.0, el estado se mantuvo en `PLAYING` al pasar de «Cobre y sal» a «Luces de neón».
+
+La pantalla «Reproduciendo ahora» muestra la portada, el título, el artista, la calidad del archivo (por ejemplo `FLAC 24/96` y la insignia `HI-RES`), la barra de progreso con tiempos, los botones de aleatorio, anterior, reproducir/pausar, siguiente y repetir, el favorito y los accesos a la cola, las letras, el bucle A–B, la velocidad y el tono y el ecualizador. En la cabecera están el temporizador y el menú «Más opciones», con la calificación de 1 a 5 estrellas, el acceso al editor LRC, al editor de etiquetas y a la información técnica. Si ReplayGain está aplicando ganancia, aparece una línea con la ganancia y su origen.
+
+El bucle A–B marca un inicio y un fin dentro de la pista y repite ese tramo mientras está activo. La hoja muestra una barra con los dos tiempos y un botón «Quitar»; si la pista cambia, el tramo se desactiva.
+
+La velocidad admite de 0,5× a 2,0× y el tono de −12 a +12 semitonos, con un botón para restablecer ambos. ExoPlayer aplica los dos cambios en tiempo real mediante su procesador de audio: la velocidad altera el ritmo sin cambiar la altura y el tono cambia la altura sin tocar la duración. La hoja está probada en el emulador; el efecto audible no se ha medido con equipo de análisis.
+
+«Ajustes › Reproducción» reúne estas opciones:
+
+- Saltar silencios: ExoPlayer salta los tramos en silencio del archivo.
+- Fundido entre pistas: Sin fundido, 2, 4, 8 o 12 segundos. El volumen baja durante el final de cada pista y sube al principio de la siguiente (la entrada dura como mucho 1,5 segundos).
+- Botón de auriculares: con auriculares de un solo botón, un clic pausa o reanuda, dos clics saltan a la pista siguiente y tres vuelven a la anterior.
+- Letra en la notificación: muestra la línea actual de la letra sincronizada en la notificación y en la pantalla de bloqueo.
+- Visualizador de espectro: barras de frecuencias en la parte inferior de la portada del reproductor.
+- Velocidad y tono, y desfase de letras (±0,25 s por pulsación, hasta ±10 s).
+
+En «Ajustes › Audio» están el ecualizador y efectos, la salida de audio, el temporizador de apagado, el scrobbling y el interruptor «Avisar por broadcast local», que envía los avisos clásicos de Android para apps externas de scrobbling (descrito más abajo).
+
+El temporizador de apagado (icono de reloj en el reproductor o «Ajustes › Temporizador de apagado») ofrece 15, 30, 45, 60, 90 y 120 minutos, «Al final de la pista actual», «Al final del álbum actual» y «En unas cuantas pistas» con 2, 5 o 10 pistas. Mientras está activo se ve el tiempo o las pistas restantes, y «Desactivar temporizador» lo cancela.
+
+La hoja «Cola» lista las pistas en orden, permite quitar cualquiera y vaciarla, y guarda la cola actual con un nombre: se almacenan las pistas, la posición, el orden aleatorio y el modo de repetición. Desde el menú de cualquier pista se puede reproducir ahora, reproducir a continuación o añadir a la cola. Las colas guardadas se recuperan desde la pestaña Listas y se conservan hasta un máximo de 40.
+
+Una reproducción se cuenta, y se envía al scrobbling si está activo, cuando la pista alcanza la mitad de su duración, con un mínimo de 5 segundos y un máximo de 4 minutos. Si la duración es desconocida, el umbral son 30 segundos. El historial guarda las últimas 3000 reproducciones y la pantalla de Estadísticas resume los totales.
+
+### Motor de audio y DSP
+
+Todo el procesado ocurre en `EqualizerAudioSink`: el PCM entero o flotante que entrega ExoPlayer se convierte a `float32`, se procesa en doble precisión (float64) y el resultado se entrega a un `DefaultAudioSink` configurado con salida float. La cadena aplica ReplayGain suavizado, preamp y filtros del ecualizador, después mono, balance y crossfeed, y por último el limitador suave y el colector del espectro. Con el ecualizador apagado no se aplica ningún filtro ni preamp.
+
+El ecualizador tiene dos modos en pestañas separadas:
+
+- Gráfico: 10 bandas entre 31 Hz y 16 kHz (31, 62, 125, 250, 500, 1000, 2000, 4000, 8000 y 16000 Hz), filtros peaking RBJ de doble precisión por canal, Q de 1,41, ajuste de ±12 dB por banda y preamp de −12 a +6 dB. Trae 10 presets (Plano, Rock, Pop, Jazz, Clásica, Electrónica, Vocal, Graves+, Agudos+ y Cálido) y una curva de respuesta estimada; si mueves las bandas a mano, el preset pasa a «Personalizado».
+- Paramétrico: hasta 16 filtros independientes de tipo campana, shelf de graves o shelf de agudos, con frecuencia de 20 Hz a 20 kHz, factor Q de 0,1 a 12 y ganancia de ±12 dB. Se pueden añadir, editar, eliminar o vaciar. El botón «Importar AutoEQ» lee un archivo `ParametricEQ.txt`: acepta la línea `Preamp` y los filtros `Filter N: ON` con tipos PK/PEAK/PEAKING/PEQ, LS/LSC/LOWSHELF/LOW_SHELF/LSQ y HS/HSC/HIGHSHELF/HIGH_SHELF/HSQ, con sus valores Fc, Gain y Q. Los filtros desactivados (OFF) o de tipo desconocido se ignoran y se avisa de cuántos quedaron fuera. El límite de 16 filtros se respeta también al importar.
+
+ReplayGain tiene su propia pestaña. Lee las etiquetas `REPLAYGAIN_*` de los FLAC y ofrece tres modos: Desactivado, Por pista y Por álbum. En modo álbum usa la ganancia de álbum y, si una pista no la trae, recurre a la de pista. El preamp y la ganancia de respaldo (para pistas sin etiqueta) se ajustan de −12 a +12 dB. «Evitar saturación» recorta la ganancia al techo que marca el pico de la pista o del álbum (`−20·log10(pico)`) y activa un limitador suave a partir de 0,9 en la cadena de audio.
+
+La pestaña «Efectos» controla el crossfeed (con nivel de 0 a 100 %), el modo mono y el balance entre canales (−100 % izquierda a +100 % derecha, con botón «Centrar»). El crossfeed mezcla cada canal en el contrario con un filtro de graves de 700 Hz y un retardo corto; se calcula después del ReplayGain y del ecualizador.
+
+La pestaña «Salida» activa «Perfil independiente por salida»: cada dispositivo de audio guarda su propio ajuste del ecualizador (modo gráfico o paramétrico, preset, preamp y filtros). ReplayGain, crossfeed, mono y balance son globales y no cambian con la salida. El perfil de la salida activa se puede dejar plano sin tocar los demás.
+
+«Ajustes › Salida de audio» (también en la pestaña Salida del ecualizador) lista los dispositivos conectados y las capacidades que declara el sistema (frecuencias de muestreo y bits). Puedes fijar una salida preferida y volver a «Automática» cuando quieras. La selección real del dispositivo y el remuestreo final dependen de Android y del DAC; que un archivo llegue sin conversión al DAC (bit-perfect) no se puede garantizar desde una app en todos los teléfonos.
+
+### Biblioteca
+
+Surco lee las etiquetas de cada archivo y arma las vistas de pistas, álbumes (incluidos multidisco), artistas y carpetas. La búsqueda es instantánea y no distingue tildes. En Biblioteca se cambia entre las pestañas Pistas, Álbumes, Artistas y Carpetas; las pistas ya calificadas muestran su estrella y su nota en la lista, y la calificación (1 a 5 estrellas) se pone o se quita desde el menú «Más opciones» de la pista o desde «Opciones» en el reproductor.
+
+En Inicio aparecen «Continúa escuchando» (o la pista en curso), los contadores de pistas, álbumes y archivos hi-res, «Mezclas para ti», accesos rápidos a Ecualizador, Descargar, Escanear, Salida, Estadísticas, Scrobbling, Copia y Etiquetas, y las secciones de recientes y álbumes.
+
+El menú de cada pista («Más opciones») ofrece calificación, Reproducir ahora, Reproducir a continuación, Añadir a la cola, Añadir a una lista, Añadir o quitar de favoritos, Editar letra (LRC), Editar etiquetas e Información técnica. Esta última reúne formato, profundidad, frecuencia, canales, tasa de bits, hoja CUE si la pista es virtual, etiquetas ReplayGain con su pico, compositor, artista de álbum, letra incrustada o en archivo, comentario, calificación, reproducciones, última escucha y una línea de estado con estrellas y reproducciones.
+
+En la ficha de un álbum, «Elegir carátula» abre el selector de fotos de Android y guarda una copia redimensionada (hasta 960 px) en el almacenamiento privado de la app. La ficha muestra entonces «Cambiar carátula», «Quitar carátula» y un aviso de que el FLAC no se modifica. La carátula personalizada se usa en toda la app y persiste entre sesiones; su archivo vive en el almacenamiento privado de la app.
+
+Las mezclas automáticas se recalculan solas a partir de lo que escuchas y añades: Favoritas, Más escuchadas, Recién añadidas y Para redescubrir (pistas sin reproducir o que llevan más de un mes paradas). Cada una admite hasta 30 pistas y solo aparece si tiene contenido.
+
+### Carpeta de música
+
+En «Ajustes › Carpeta de música» puedes limitar la biblioteca a una carpeta concreta y sus subcarpetas. El selector es un explorador propio que navega por rutas reales del almacenamiento interno y de la tarjeta SD: muestra la biblioteca actual, accesos directos (Música, Almacenamiento interno, Tarjeta SD), la ruta en la que estás, las subcarpetas con un recuento aproximado de pistas y el total de la carpeta seleccionada. El botón «Usar esta carpeta» guarda la elección y vuelve a escanear; «Usar todo el almacenamiento» elimina la restricción.
+
+Detalles de su funcionamiento:
+
+- La elección se guarda en los ajustes de la app y sobrevive a reinicios.
+- Los escaneos posteriores, el botón «Escanear» de Inicio, el análisis automático al volver a la app (opción «Analizar al volver a la app», activada por defecto) y el análisis al terminar una descarga respetan la carpeta elegida.
+- Las listas, los favoritos y los recientes conservan los identificadores de pistas que queden fuera de la carpeta. Cuando vuelves a ampliar la biblioteca, esas pistas reaparecen en sus colecciones.
+- Si la carpeta desaparece (por ejemplo, al expulsar la tarjeta SD), la biblioteca queda vacía y Ajustes muestra «Carpeta no disponible» con la ruta. Basta elegir otra carpeta o volver a todo el almacenamiento.
+- El selector usa rutas absolutas y no el marco SAF de Android porque el editor de etiquetas, los archivos `.lrc` sueltos y ExoPlayer trabajan con rutas de archivo. Por eso necesita el permiso de acceso a todos los archivos.
+
+### Letras
+
+La hoja «Letras» del reproductor lee la letra de dos fuentes: un archivo `.lrc` con el mismo nombre que el audio en la misma carpeta (tiene prioridad) o la letra incrustada en las etiquetas del FLAC (`LYRICS`, `UNSYNCEDLYRICS`, `SYNCEDLYRICS` y sus variantes con espacio). La letra incrustada puede traer marcas de tiempo o ser texto plano.
+
+Con letra sincronizada, la línea actual se resalta en cobre y la lista se desplaza sola; el resaltado se adelanta 250 ms para que la línea cambie justo antes de que empiece a cantarse. Tocar cualquier línea salta a ese instante de la pista. Si el LRC trae marcas por palabra (`<mm:ss.xx>`), la línea activa se ilumina palabra a palabra. Desde la propia hoja se ajusta el desfase de la letra en pasos de ±0,25 s («Letra adelantada» o «Letra atrasada»), que se aplica también a la notificación.
+
+El botón de editar de la hoja abre el «Editor LRC». Allí se escribe o pega la letra; con la pista sonando, «Estampar línea» coloca delante de la línea donde está el cursor la marca `[mm:ss.cc]` con la posición actual, «Quitar marcas» deja el texto plano y la vista previa indica si la letra quedará sincronizada. Al guardar se escribe `nombre-de-la-pista.lrc` junto al audio, con aviso si hay cambios sin guardar; «Borrar letra» elimina ese archivo y vuelve a mostrarse la letra incrustada si existe.
+
+En la 1.0.0 se probaron el LRC incrustado, el `.lrc` suelto y la letra plana; en la 1.1.0, el sidecar `.lrc`, el desfase, el editor con estampado de marcas y el aviso de cambios sin guardar.
+
+### Listas, mezclas y colas guardadas
+
+En la pestaña Listas conviven la tarjeta de Favoritos, «Mezclas automáticas», «Mis listas», «Listas inteligentes» y «Colas guardadas», con un contador de cuántas listas propias, inteligentes y colas hay.
+
+- Favoritos: el corazón del reproductor o del menú de una pista añade o quita la canción. La pantalla de Favoritos permite reproducir todo, aleatorio y exportar la lista en M3U.
+- Listas propias: se crean con «Nueva lista», se renombran y se eliminan. Las pistas se añaden desde el menú de cada canción o desde «Añadir a una lista»; dentro de una lista, el menú de la pista ofrece «Quitar de esta lista» (en Favoritos, en su lugar, «Quitar de favoritos»).
+- Listas inteligentes: reglas sobre Título, Artista, Álbum, Género, Formato, Carpeta, Año, Calificación, Reproducciones, Duración (min), Favorito, Alta resolución y Sin reproducir. Los operadores disponibles son contiene, no contiene, es, no es, es al menos y es como mucho, según el tipo de campo. Se elige si la pista debe cumplir todas las reglas o alguna, se pueden añadir hasta 10 reglas y un límite de pistas. La lista se recalcula sola cada vez que cambia la biblioteca, los favoritos o las reproducciones, y muestra una descripción legible de sus reglas, por ejemplo «Género contiene Jazz».
+- Colas guardadas: cada una muestra cuántas pistas tiene, el índice, el aleatorio y la repetición; se cargan con el botón de reproducir y se eliminan con el icono de papelera.
+- M3U: «Importar archivo M3U» abre el selector de documentos de Android; Surco lee el archivo (rutas relativas, absolutas, `file://` o de Windows), empareja cada entrada con la biblioteca (primero por ruta exacta y, si no coincide, por nombre de archivo, prefiriendo la carpeta que coincida) y crea una lista con el nombre del archivo. Desde la ficha de cualquier lista propia o de Favoritos, el botón de exportar de arriba guarda un `.m3u` con `#EXTM3U`, líneas `#EXTINF:duración,Artista - Título` y la ruta de cada archivo.
+
+### Hojas CUE
+
+Si en una carpeta hay una hoja `.cue`, Surco la lee (UTF-8 o Windows-1252) y convierte la imagen de audio referenciada en pistas virtuales con su título, artista, número, género, año, comentario, inicio y fin. Reconoce `REM GENRE`, `REM DATE`, `REM COMMENT`, `FILE`, `TITLE`, `PERFORMER`, `TRACK` e `INDEX 01`, con tiempos `mm:ss:ff` a 75 fotogramas por segundo. Una hoja puede apuntar a varios archivos y cada `TRACK` hereda el `FILE` vigente.
+
+Las pistas virtuales se comportan como cualquier otra al reproducir, pero no se editan: el editor de etiquetas y el etiquetado por lotes las excluyen, porque comparten archivo. En «Información técnica» aparece la fila «Hoja CUE» con el tramo de la pista.
+
+### Editor de etiquetas y etiquetado por lotes
+
+Desde «Más opciones › Editar etiquetas» se cambian título, artista, álbum, artista del álbum, año, número de pista, disco, género, compositor, letra y portada incrustada. Surco reescribe la cabecera del FLAC (bloques de metadatos y cuadro de portada) sin recodificar el audio, con archivo temporal y copia de respaldo.
+
+En la prueba con «Madrugada en la ría» se cambió el título a «Madrugada en la ría (remaster)»; el FLAC resultante mantuvo 24 bits, 96 kHz, 11,2 s y la portada incrustada, y la biblioteca se actualizó al volver.
+
+«Ajustes › Etiquetado por lotes» aplica un mismo valor a todos los FLAC sueltos de una carpeta. Se elige la carpeta entre las que contienen pistas editables (solo FLAC que no sean pistas virtuales de CUE) y se rellenan los campos que quieras cambiar: género, artista de álbum, año y comentario. Los campos vacíos conservan el valor de cada pista; título, artista, número de pista y letra no se tocan. Antes de aplicar se muestra el resumen («Se aplicará a 3 archivos FLAC: Comentario → …») y una confirmación que avisa de que la operación no se puede deshacer.
+
+### Descargas por URL
+
+«Ajustes › Descargar por URL» (o el acceso «Descargar» de Inicio) acepta tres formas de entrada en un campo multilínea, que crece hasta seis líneas visibles:
+
+- Un enlace directo `http://` o `https://` a un archivo con extensión de audio (`.flac`, `.mp3`, `.m4a`, `.aac`, `.ogg`, `.oga`, `.opus`, `.wav`, `.wave`, `.aif`, `.aiff`, `.mka` o `.webm`).
+- Un enlace a una lista `.m3u` o `.m3u8`; Surco la descarga, resuelve las rutas relativas respecto a la URL de la lista y añade cada pista a la cola.
+- El texto de una lista M3U pegado directamente en el campo, con `#EXTM3U` o `#EXTINF`. Si el texto llega aplanado en una sola línea (por ejemplo, porque el portapapeles cambió los saltos por espacios), Surco vuelve a separar las líneas antes de cada `#EXTINF` y de cada enlace `http://` o `https://`.
+
+Cada archivo se guarda en `Music/Surco` del almacenamiento interno y, al terminar, Surco analiza la biblioteca para añadirlo. La descarga la hace la propia app con un servicio en primer plano (`dataSync`), sin gestor del sistema, con un máximo de dos descargas simultáneas; el resto espera «En cola». Mientras baja, el archivo se escribe como `.nombre.surco-part`, que el escáner ignora. Si el archivo ya existe o hay otra descarga activa con ese nombre, se guarda como `nombre (1).flac`.
+
+Cada tarjeta de la lista muestra el progreso en porcentaje y bytes y ofrece los botones que correspondan:
+
+- «Pausar descarga» detiene la transferencia y conserva el archivo parcial. «Reanudar descarga» pide al servidor solo lo que falta con una cabecera `Range: bytes=N-`. Si el servidor responde 206 con un `Content-Range` válido, la descarga continúa donde iba; si responde 200, empieza de nuevo desde cero.
+- «Reintentar descarga» aparece en una descarga fallida y la vuelve a poner en cola desde la parte que ya tuviera; «Reanudar descarga» hace lo mismo con una descarga en pausa.
+- El botón de cerrar dice «Cancelar descarga» mientras la descarga está activa o en cola: la detiene y borra el archivo parcial. En una entrada en pausa, fallida o completada dice «Quitar de la lista» y borra la entrada del historial (en pausa, también su archivo parcial).
+- «Reproducir» aparece en una descarga completada. Si la pista ya está en la biblioteca, la reproduce; si cae fuera de la carpeta de música elegida, avisa de que hay que cambiarla en Ajustes › Carpeta de música; si todavía no se ha analizado, lanza un escaneo y pide probar en un momento.
+
+El historial se conserva entre sesiones. Si la app se cierra a mitad de una descarga, al volver esa entrada pasa a la cola y se reanuda con `Range` si el servidor lo permite. Las descargas siempre van a `Music/Surco`: si tu biblioteca está limitada a otra carpeta, la pantalla lo advierte antes de empezar y el archivo no aparecerá en la biblioteca; «Reproducir» en una entrada así muestra un aviso que indica cómo cambiar la carpeta en Ajustes.
+
+### Scrobbling y broadcast local
+
+«Ajustes › Scrobbling» permite enviar las reproducciones a Last.fm o ListenBrainz. Surco no envía nada a ningún servidor mientras el servicio esté en «Desactivado».
+
+- Last.fm: se piden usuario, contraseña, clave de API y secreto compartido. «Iniciar sesión en Last.fm» llama a `auth.getMobileSession` con la firma MD5 oficial y guarda la clave de sesión; las reproducciones se envían con `track.scrobble` en lotes de hasta 25. La contraseña y la clave de sesión se guardan en el almacenamiento privado del teléfono.
+- ListenBrainz: se pide un token personal, se puede comprobar con «Comprobar token» contra `validate-token` y las reproducciones se envían a `submit-listens`.
+- Cola de envío: las reproducciones pendientes se guardan en una cola local persistente de hasta 500 entradas. Si un envío falla, se reintenta en la siguiente reproducción o cuando pulsas «Enviar pendientes ahora» en la pantalla de Scrobbling, que muestra el estado del último envío y las pendientes.
+
+La regla para contar una reproducción es la misma que la del historial: la pista debe llegar a la mitad de su duración, con un mínimo de 5 segundos y un máximo de 4 minutos (30 segundos si la duración es desconocida).
+
+De forma independiente, «Ajustes › Avisar por broadcast local» (activado por defecto) emite los avisos clásicos de Android `com.android.music.metachanged`, `com.android.music.playstatechanged`, `com.android.music.playbackcomplete` y `com.android.music.queuechanged`, con los extras `artist`, `album`, `track`, `duration`, `playing`, `position` e `id`. No sale a internet por sí solo; está pensado para apps externas de scrobbling como Scrobbledroid o Scrobbler.
+
+### Copia de seguridad
+
+«Ajustes › Copia de seguridad» exporta un ZIP llamado `surco-backup-AAAAMMDD-HHmm.zip` con un único `surco-backup.json` legible (versión 1, versión de la app, ajustes, ecualizador y perfiles por salida, ReplayGain y efectos, colecciones, scrobbling y referencias de pistas). Incluye listas propias, favoritos, listas inteligentes, colas guardadas, calificaciones, reproducciones, historial y fechas de alta. No se copian los FLAC ni las imágenes: de las carátulas personalizadas solo queda una referencia en el JSON, que no sirve en otro teléfono ni tras borrar los datos de la app, así que la restauración las quita y vuelven a verse las portadas incrustadas o las de la carpeta.
+
+Al restaurar, Surco pide confirmación, sustituye las colecciones, ajustes, ecualizador, efectos y scrobbling actuales por los del archivo y vuelve a enlazar las pistas de la copia con la biblioteca actual: primero por carpeta y nombre de archivo, después por nombre de archivo único y, como última opción, por título y artista con una diferencia de duración de hasta 2 segundos. Al terminar muestra el aviso «Copia restaurada · N de M pistas enlazadas». La restauración no borra ningún archivo de audio y no toca nada si el archivo no es una copia válida. Las credenciales de Last.fm y ListenBrainz viajan dentro del ZIP, así que conviene no compartirlo.
+
+### Android Auto y otros exploradores
+
+El servicio de reproducción implementa `MediaLibraryService` y `MediaBrowserService`, y el manifiesto declara `automotive_app_desc` con `<uses name="media" />`. El árbol que se publica a Android Auto, al Asistente y a otros exploradores de Media3 tiene estas secciones: Canciones, Álbumes, Artistas, Listas (propias y inteligentes), Mezclas y Favoritos. Los nodos usan identificadores estables derivados de MD5 para álbumes y artistas y admiten búsqueda por título, artista o álbum sin distinguir tildes. La sesión implementa además la reanudación de la última cola guardada cuando el sistema la solicita. Esta parte no se ha probado en un coche ni en un emulador de Android Auto; la lógica del árbol está cubierta por pruebas unitarias.
+
+### Widgets y atajos
+
+Hay tres widgets de inicio, todos redimensionables:
+
+- Surco (4×2 celdas, mínimo 250×110 dp): portada redondeada, sello SURCO, título, artista, barra de progreso con tiempo transcurrido y total, y controles de pista anterior, reproducir/pausar y pista siguiente. El botón central va en un círculo cobre. Sin reproducción muestra «Sin reproducción» y «Abre Surco para elegir música». Mientras suena, refresca el progreso cada 2 segundos.
+- Surco compacto (3×2 celdas, mínimo 180×110 dp): portada, título, artista y los tres controles.
+- Surco botón (1×1 celda, mínimo 40×40 dp): la portada como fondo y un botón central de reproducir/pausar; tocar el widget alterna la reproducción si hay una cola cargada y, si no la hay, abre Surco.
+
+Los botones actúan directamente sobre el servicio de reproducción, también sin Surco en primer plano. El botón central de los widgets normal y compacto reanuda o pausa, y abre Surco si no hay ninguna cola cargada; anterior y siguiente saltan de pista. Tocar el cuerpo del widget normal o del compacto abre la app. El widget de 4×2 se probó en la 1.0.0 con el lanzador de Pixel del emulador; en la 1.1.0 los tres tamaños compilan y están declarados en el manifiesto, pero no se colocaron en el escritorio durante las pruebas.
+
+El icono de la app ofrece tres atajos estáticos: Favoritos (`surco://favorites`), Aleatorio (`surco://shuffle`, reproduce toda la biblioteca en aleatorio) y Estadísticas (`surco://stats`). Además, Surco acepta los enlaces `surco://playlist/<id>`, `surco://smart/<id>` y `surco://mix/<id>`. Los enlaces `surco://favorites`, `surco://stats` y `surco://shuffle` se abrieron con `adb` en el emulador; el último reprodujo la biblioteca en aleatorio con el aviso «Reproduciendo tu biblioteca en aleatorio» y se pausó después. El menú de pulsación larga del lanzador no se llegó a inspeccionar.
+
+### Apariencia y ajustes
+
+La interfaz usa un tema oscuro grafito (`#08090B`) con acento cobre (`#E8A15D`) y tipografías Manrope y Space Grotesk. En «Ajustes › Apariencia» están «Negro puro (AMOLED)», que cambia el fondo a `#000000` y oscurece las superficies para pantallas OLED, y «Escala de la interfaz» con cuatro tamaños: Compacta (0,85×), Normal (1×), Grande (1,15×) y Muy grande (1,3×). Los dos cambios se aplican al instante en toda la app y persisten.
+
+Ajustes reúne además el estado de la última exploración con «Volver a escanear», la carpeta de música, «Analizar al volver a la app», las descargas, el etiquetado por lotes, Estadísticas, Copia de seguridad, Privacidad, el estado de permisos con accesos directos para concederlos o revocarlos, y la ficha «Acerca de Surco» con la versión instalada, los formatos compatibles, la explicación de los widgets y los atajos.
+
+La pantalla «Estadísticas» muestra pistas, álbumes, artistas, tiempo total y archivos en alta resolución; reproducciones registradas, pistas escuchadas al menos una vez, pistas sin estrenar, favoritas, tiempo de escucha estimado, calificadas con su media y la fecha del último escaneo; el reparto de calificaciones; y las listas de artistas más escuchados, pistas más escuchadas, últimas reproducciones y favoritas.
+
+## Compilar desde el código
+
+Requisitos: JDK 17, Android SDK con Build Tools compatibles con AGP 8.13.2 (se usó Build Tools 36.1.0), Kotlin 2.2.10 y `local.properties` con `sdk.dir=...`. Las dependencias principales son Compose BOM 2025.06.01, Media3 1.8.1, Gson 2.13.1, coroutines 1.10.2 y, solo para pruebas, JUnit 4.13.2.
+
+```powershell
+# APK de depuración (paquete com.pedro.surco.debug)
+.\gradlew.bat assembleDebug
+
+# APK release firmado (paquete com.pedro.surco)
+.\gradlew.bat assembleRelease
+
+# Pruebas unitarias JVM y release en una sola pasada (76 pruebas)
+.\gradlew.bat testDebugUnitTest assembleRelease --console=plain
+```
+
+Salidas:
+
+- `app/build/outputs/apk/debug/app-debug.apk`
+- `app/build/outputs/apk/release/app-release.apk`
+- `dist/surco-1.1.0.apk` (copia firmada del release)
+
+La firma release se configura en `app/build.gradle.kts` a partir de `keystore.properties` y `keystore/surco-release.jks`. Los dos archivos están en `.gitignore`; para publicar el proyecto sin credenciales, sustitúyelos por los tuyos. La compilación muestra algunos avisos de `Locale(String, String)` deprecado en diálogos y pantallas; no afectan al APK.
+
+## Pruebas realizadas
+
+Las pruebas manuales se hicieron en un emulador con Android 16 (API 36), pantalla 1080×2400 y lanzador de Pixel, con una biblioteca de 11 pistas FLAC repartidas en cinco álbumes (16/44.1, 24/96 y 24/192, tres álbumes con carátula y una descarga suelta). El emulador no tiene internet externo, así que las descargas y los servicios en red se probaron contra un servidor local accesible como `10.0.2.2`.
+
+La mayor parte del recorrido de la 1.1.0 se hizo con compilaciones previas de la misma versión. Con el APK final, que solo añade a la compilación anterior un texto en la pantalla de Scrobbling, se comprobaron la pantalla de Scrobbling, la descarga de una lista M3U por URL, la descarga directa con nombre duplicado, el texto M3U pegado en una sola línea, la importación de M3U y los enlaces `surco://`. La pausa y reanudación con `Range` se comprobó con la compilación previa, que tiene el mismo código de descargas. Las comprobaciones heredadas de la 1.0.0 se indican como tales.
+
+Comprobado en emulador:
+
+- Instalación de la 1.1.0 encima de la 1.0.0 con `adb install -r`: conserva biblioteca, ajustes y colecciones. Arranque en frío, permiso de acceso a todos los archivos y análisis inicial (10 pistas, 4 álbumes, 6 en alta resolución en la biblioteca base; 11 pistas, 5 álbumes y 7 hi-res tras añadir la descarga de prueba).
+- Reproducción de FLAC en 24/96 y 24/192, pausa, reanudación, salto, cola y transición gapless (la transición se midió en la 1.0.0).
+- Inicio: contadores, «Mezclas para ti» con Recién añadidas y Para redescubrir, y reproducción de una mezcla.
+- Reproductor: cabecera con Temporizador y Más opciones; chips Letras, Cola · N, A–B, Velocidad y tono y Ecualizador; calificación de 4 estrellas e «Información técnica» de «Marea baja» con formato, profundidad, frecuencia, canales, comentario, calificación y reproducciones.
+- Letras: `.lrc` lateral en «Marea baja», desfase de ±0,25 s, editor LRC que carga el sidecar, «Estampar línea» añadió `[00:01.70]`, vista previa, aviso de cambios sin guardar y descarte al volver. En la 1.0.0 se probaron además el LRC incrustado, la letra plana y el `.lrc` suelto.
+- Temporizador: «Al final de la pista actual» mostró «Se pausará al final de la pista» y pausó a los 7603 ms sin pasar a la siguiente; «Al final del álbum actual» está en la hoja. En la 1.0.0 se probaron los minutos con cuenta activa y la cancelación.
+- Cola: lista de 10 pistas, Guardar y Vaciar; se guardaron «Noche de prueba» y «Prueba dos»; cargar «Prueba dos» mostró el aviso «Cola «Prueba dos» cargada» y el reproductor quedó en `PAUSED` en la pista esperada.
+- A–B: «Bucle de 0:00 a 0:03» volvió a 0:00 tras 3,8 s; «Quitar» retiró la barra.
+- Velocidad y tono: deslizadores a 1,35× y +3,6 semitonos; «Restablecer» volvió a 1,00× y +0,0. Solo se comprobó la hoja y la persistencia del valor, no el sonido resultante.
+- Ajustes: «Saltar silencios», «Fundido entre pistas» (Sin fundido, 2, 4, 8 y 12 s), «Letra en la notificación», «Visualizador de espectro», «Desfase de letras», «Negro puro (AMOLED)» y «Escala de la interfaz» (Compacta, Normal, Grande, Muy grande). AMOLED y el visualizador se vieron en el reproductor; la escala se probó en Grande y se devolvió a Normal.
+- Biblioteca: pestañas Pistas, Álbumes, Artistas y Carpetas, búsqueda y estrella de calificación; menú de pista completo; editor de etiquetas con «Etiquetas guardadas» al guardar sin cambios y título editado y restaurado. El etiquetado real de un FLAC se verificó en la 1.0.0 con `mutagen`.
+- Carátula personalizada en «Cartografía»: «Elegir carátula» abrió el selector de fotos, aplicó `surco_test.jpg`, mostró «Cambiar carátula», «Quitar carátula» y el aviso de carátula personalizada.
+- Listas inteligentes: «Jazz en FLAC» con la regla «Género contiene Jazz» (3 pistas, 23 s), su ficha y su recuento en Listas.
+- M3U: importación de `lista_prueba.m3u` (3 entradas, 2 existentes) con el nombre correcto «lista_prueba» (2 pistas · 20 s) tras corregir la lectura del nombre del archivo; exportación de una lista a `/sdcard/Download/68.m3u` con `#EXTM3U`, `#EXTINF:7,Marea Baja - Marea baja` y la ruta absoluta, y aviso «Lista M3U exportada (2 pistas)».
+- Estadísticas: totales, calificaciones medias y listas de artistas, pistas e historial. Los enlaces `surco://stats`, `surco://favorites` (que mostró «Aún no tienes favoritos»), `surco://playlist/favorites` y `surco://shuffle` (que reprodujo la biblioteca en aleatorio) abren la pantalla o lanzan la acción correspondiente.
+- Scrobbling: selector Desactivado, Last.fm y ListenBrainz, campos de Last.fm, «Comprobar token» de ListenBrainz con el aviso «Faltan credenciales o sesión para enviar.», cola local y texto explicativo de la regla de registro. El envío real a Last.fm o ListenBrainz no se pudo probar sin internet externo.
+- Descargas: enlace directo a un FLAC de 1.031.911 bytes con MD5 idéntico al original; pausa con «Pausar descarga» y archivo `.surco-part` estable, reanudación con `Range: bytes=150336-` respondida con 206 y `Content-Range` válido, y archivo final con MD5 idéntico; nombre duplicado resuelto como «Remota uno (1).flac»; lista M3U por URL con dos pistas descargadas en paralelo; texto M3U pegado en una sola línea (`#EXTM3U #EXTINF:… http://…`) con aviso «2 pistas añadidas a la cola», dos pistas completadas y MD5 coincidente; error HTTP 404 con opción de reintentar (comprobado en la 1.0.0).
+- Copia de seguridad: ZIP `surco-backup-20261227-0224.zip` de 2045 bytes con `version 1`, `appVersion 1.1.0`, pistas, reproducciones, calificaciones, historial, listas y colas; restauración desde el ZIP con el diálogo de confirmación, que resume lo que contiene («Calificaciones 1», «Historial de reproducción 8»).
+- Etiquetado por lotes en la carpeta Cartografía (3 pistas), con comentario «Prueba lote». Los tres FLAC extraídos con `adb pull` se revisaron con `mutagen`: comentario «Prueba lote», título, género y portada intactos, 16 bits y 44,1 kHz.
+- Persistencia con `am force-stop` y relanzamiento, y tras `adb reboot`: reproducciones, pistas escuchadas, calificación media, ajustes y biblioteca se mantuvieron.
+- Registro de logcat del proceso de la app sin errores ni excepciones durante el recorrido de la 1.0.0.
+
+Pruebas unitarias JVM: 76 de 76 en verde con `.\gradlew.bat testDebugUnitTest`, repartidas en 12 clases:
+
+| Clase | Pruebas | Qué cubre |
+| --- | --- | --- |
+| `FlacFileTest` | 8 | Lectura/escritura de bloques FLAC, etiquetas Vorbis, portada y rechazo de archivos truncados |
+| `LyricsParserTest` | 3 | LRC sincronizado con desfase, letra plana y entradas vacías |
+| `ModelsAndScannerTest` | 4 | Alta resolución, formatos en español, búsqueda sin tildes y números de pista |
+| `EqualizerBiquadTest` | 4 | Respuesta de los biquads, ganancia cero, Nyquist y continuidad al reconfigurar |
+| `ReplayGainCalculatorTest` | 8 | Etiquetas, modos pista/álbum, respaldo, techo por pico y formato de ganancia |
+| `EqualizerCurveTest` | 7 | Shelves, respuesta gráfica con preamp, modo paramétrico y lector AutoEQ |
+| `SpectrumAnalyzerTest` | 6 | FFT con tonos de 1 kHz y agudos, silencio, decaimiento y colector |
+| `SmartPlaylistsTest` | 8 | Operadores y reglas por tipo de campo, combinadores, descripciones y mezclas |
+| `M3uAndBackupTest` | 8 | Parseo y escritura M3U, rutas, emparejamiento, reflow de M3U aplanado, ZIP y reasignación de pistas |
+| `CueAndLrcEditorTest` | 9 | Parser CUE, tiempos a 75 fps, pistas virtuales, letras por palabra, desfase, editor LRC y prioridad del sidecar |
+| `ScrobbleSignTest` | 4 | Firma MD5 de Last.fm, parámetros de autenticación y scrobble, y credenciales listas |
+| `MediaTreeTest` | 7 | Árbol de exploración, recuentos, expansión de nodos, búsqueda, claves estables y biblioteca vacía |
+
+## Pendiente de hardware o de comprobación
+
+- DAC USB, salidas Bluetooth, Android Auto y pantallas de coche: no hay hardware ni emulador de Android Auto en el entorno de pruebas. El código compila, el árbol de exploración tiene pruebas unitarias y la pantalla de salida lista los dispositivos del sistema, pero la reproducción por esas salidas no se ha medido.
+- Modo paramétrico, importación AutoEQ, perfiles independientes por salida, ReplayGain audible y efectos de crossfeed, mono y balance: la lógica de cálculo está cubierta por pruebas unitarias y la interfaz compila, pero no se recorrieron esas pestañas en el emulador ni se midió el audio resultante.
+- Hojas CUE: el parser y el escaneo están cubiertos por pruebas unitarias; no había ninguna hoja CUE en la biblioteca del emulador.
+- Widgets de la 1.1.0 (los tres tamaños) y atajos del menú de pulsación larga del lanzador: no se colocaron ni se abrieron desde el lanzador en el emulador. Los enlaces que usan los atajos sí se probaron con `adb`.
+- Letras con marcas de tiempo por palabra: el formato y el resaltado palabra a palabra están cubiertos por pruebas unitarias; en el emulador se probó el LRC por línea y el editor, no una letra con marcas por palabra.
+- Scrobbling online real con Last.fm y ListenBrainz y recepción del broadcast local por una app externa de scrobbling: no comprobados; el emulador no tiene internet externo.
+- Android 10 (API 29): la app declara `minSdk 29`, pero solo se ejecutó en Android 16 (API 36).
+- Sonido de velocidad, tono, fundido y saltar silencios: los interruptores y valores se probaron en la interfaz; la salida audible no se grabó ni se analizó.
+- La descarga de una lista M3U con rutas relativas desde un servidor remoto y el texto M3U pegado se probaron con enlaces absolutos; el caso de rutas relativas dentro de una M3U remota está cubierto por el código y las pruebas de `M3u.parse`.
+
+## Limitaciones conocidas
+
+- El bit-perfect depende del dispositivo: Android puede remuestrear o mezclar la salida antes de que llegue al DAC, sobre todo en salidas Bluetooth y en el altavoz. Surco entrega PCM `float32` y permite fijar la salida preferida, pero no controla el mezclador del sistema.
+- El selector de carpeta trabaja con rutas del sistema de archivos y requiere el permiso de acceso a todos los archivos. No usa el selector SAF, así que no puede leer carpetas que el sistema oculte por completo a ese permiso (por ejemplo, datos privados de otras apps).
+- El editor de etiquetas solo modifica FLAC. En MP3, M4A, OGG, Opus, WAV y AIFF la reproducción y las letras funcionan, pero la edición de etiquetas no está disponible. El etiquetado por lotes solo actúa sobre FLAC sueltos y deja fuera las pistas virtuales de CUE.
+- Las descargas siempre se guardan en `Music/Surco`; no se puede elegir otro destino. La reanudación depende de que el servidor acepte `Range` y responda 206; si responde 200, la descarga empieza de nuevo. Las listas M3U que apuntan a streaming (HLS, radios) no se descargan. Los archivos ya descargados no se verifican con suma de comprobación.
+- El scrobbling guarda las credenciales de Last.fm (incluida la contraseña) y el token de ListenBrainz sin cifrar adicional en el almacenamiento privado de la app, y las incluye en el ZIP de copia de seguridad. La contraseña de Last.fm se conserva en el dispositivo, tal como indica la propia pantalla. Las pistas sin artista o sin título se envían igualmente con esos campos vacíos.
+- El limitador suave solo se activa con ReplayGain en modo pista o álbum y «Evitar saturación» marcado; sin ReplayGain, la salida se recorta a ±1,0 al final de la cadena.
+- El visualizador analiza la señal ya procesada (post-DSP) con FFT de 1024 muestras y 32 bandas entre 30 Hz y 18 kHz; no pretende ser un analizador de precisión.
+- El historial se limita a 3000 reproducciones, las colas guardadas a 40 y cada mezcla a 30 pistas.
+- Los widgets refrescan el progreso cada 2 segundos mientras suena; no es un contador continuo.
+- La interfaz está solo en español. La búsqueda y las letras trabajan con los archivos locales; no hay búsqueda de carátulas ni de letras en internet, ni descarga desde servicios de streaming.
+
+## Permisos y privacidad
+
+| Permiso | Uso |
+| --- | --- |
+| Acceso a todos los archivos (`MANAGE_EXTERNAL_STORAGE` en Android 11+; lectura y escritura en Android 10) | Encontrar música en almacenamiento interno y SD, leer `.lrc` y `.cue`, editar etiquetas FLAC y escribir en `Music/Surco` |
+| `INTERNET` | Descargas por URL que inicia el usuario y envío de scrobbles solo si se activa Last.fm o ListenBrainz |
+| `POST_NOTIFICATIONS` | Controles de reproducción en la barra de estado (opcional) y aviso de descargas en curso |
+| `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `WAKE_LOCK` | Reproducción en segundo plano con controles |
+| `FOREGROUND_SERVICE_DATA_SYNC` | Descargas en curso con la app en segundo plano |
+| `MODIFY_AUDIO_SETTINGS` | Detección y selección de salidas de audio |
+
+Surco no tiene cuentas, analítica, publicidad ni telemetría. Las etiquetas, portadas extraídas, listas, favoritos, calificaciones, historial, ajustes y credenciales de scrobbling se guardan en el almacenamiento privado de la app en el teléfono. El manifiesto declara `allowBackup="true"`, de modo que las copias de seguridad del sistema Android pueden incluir esos datos según la configuración del teléfono. El tráfico HTTP en claro está permitido a propósito para que funcionen enlaces directos `http://` en redes locales; para servidores públicos conviene usar `https://`.
+
+## Arquitectura
+
+Todo el código está en Kotlin, con Jetpack Compose para la interfaz y sin bibliotecas de navegación, base de datos ni carga de imágenes externas: el estado de navegación vive en `SurcoViewModel`, la biblioteca y las colecciones se guardan como JSON con Gson, las portadas se cachean como JPEG en `filesDir/art/` y los widgets usan `AppWidgetProvider` con `RemoteViews`. El audio se procesa con una cadena propia enlazada al `AudioSink` de Media3.
+
+```text
+app/src/main/java/com/pedro/surco/
+├── SurcoApp.kt               Contenedor de dependencias y peticiones de apertura externas
+├── MainActivity.kt           Activity Compose con edge-to-edge y lectura de enlaces surco://
+├── SystemUtils.kt            Comprobación de permisos
+├── data/
+│   ├── Models.kt             Track, álbum, listas, reglas inteligentes, mezclas, colas guardadas, formateo
+│   ├── LibraryScanner.kt     Escaneo, metadatos, portadas, hojas CUE y recuentos
+│   ├── LibraryRepository.kt  Biblioteca, favoritos, listas, calificaciones, reproducciones, historial y carátulas personalizadas (JSON)
+│   ├── SettingsStore.kt      Ajustes de reproducción, apariencia y biblioteca; carpeta de música y salida preferida
+│   ├── FlacFile.kt           Lectura y escritura binaria de metadatos FLAC
+│   ├── Lyrics.kt             LRC con tiempos por línea y por palabra, letra plana, carga y edición
+│   ├── SmartPlaylists.kt     Evaluación de listas inteligentes y constructor de mezclas
+│   ├── M3u.kt                Lectura, escritura, emparejamiento y reflow de listas M3U/M3U8
+│   ├── Cue.kt                Lector de hojas CUE
+│   ├── Backup.kt             ZIP de copia de seguridad, lectura y reasignación de pistas
+│   ├── Scrobble.kt           Last.fm, ListenBrainz, cola persistente y credenciales
+│   ├── ArtStore.kt           Caché de portadas
+│   ├── DownloadRepository.kt Descargas HTTP/HTTPS, M3U, pausa/reanudación con Range e historial
+│   ├── AudioOutputManager.kt Detección de salidas de audio del sistema
+│   └── PlaybackPrefs.kt      Última cola y posición para el widget y el servicio
+├── download/
+│   └── DownloadService.kt    Servicio en primer plano de las descargas (dataSync)
+├── playback/
+│   ├── PlaybackService.kt    MediaLibraryService, notificación, mandos del widget y broadcast local
+│   ├── PlaybackConnection.kt MediaController, estado de la UI, temporizador y A–B
+│   ├── Equalizer.kt          Bandas, presets, biquads, AutoEQ, perfiles por salida y EqResponse
+│   ├── AudioFx.kt            ReplayGain (cálculo y estado), crossfeed, mono y balance
+│   ├── EqualizerAudioSink.kt Cadena DSP en float64 y salida PCM float32
+│   ├── Spectrum.kt           FFT, 32 bandas y SpectrumBus
+│   ├── MediaTree.kt          Árbol de exploración para Android Auto y Media3
+│   ├── SurcoRenderersFactory.kt Decodificación Media3 con salida float
+│   ├── SurcoWidgetProvider.kt Proveedores y dibujo de los tres widgets
+│   ├── LyricsNotificationBus.kt Línea de letra actual para la notificación
+│   └── MediaItems.kt         Conversión de pistas a MediaItem
+└── ui/
+    ├── SurcoRoot.kt          Estructura principal, barras, permisos y hojas globales
+    ├── SurcoViewModel.kt     Navegación, biblioteca, escaneo, importación y exportación M3U
+    ├── theme/                Paleta grafito y cobre, modo AMOLED, tipografías Manrope y Space Grotesk
+    ├── components/           MiniPlayer, barras, carátulas y diálogos
+    └── screens/              Inicio, Biblioteca, Detalles (álbum, artista, carpeta, lista, lista inteligente y mezcla), Listas, Búsqueda, Carpeta de música, Ecualizador, Salida de audio, Descargas, Editor de etiquetas, Editor LRC, Lista inteligente, Estadísticas, Scrobbling, Copia de seguridad, Etiquetado por lotes, Ajustes y presentación
+```
+
+Los recursos nuevos de la 1.1.0 están en `res/xml/`: `shortcuts.xml` (atajos del lanzador), `automotive_app_desc.xml` (Android Auto) y los tres `surco_widget*_info.xml`, con sus layouts `widget_surco.xml`, `widget_surco_small.xml` y `widget_surco_tiny.xml`.
+
+Las pruebas unitarias están en `app/src/test/java/com/pedro/surco/` y se ejecutan en la JVM sin Robolectric ni dependencias de Android: las cuatro clases de la 1.0.0 (`FlacFileTest`, `LyricsParserTest`, `ModelsAndScannerTest`, `EqualizerBiquadTest`) se conservan y las ocho clases nuevas cubren el resto de la lógica descrita en la tabla anterior.
