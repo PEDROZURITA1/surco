@@ -6,9 +6,11 @@ La versión 1.1.0 amplía la 1.0.0 con un ecualizador paramétrico que importa p
 
 ## APK instalable
 
+Descarga directa: [surco-1.1.0.apk](https://github.com/PEDROZURITA1/surco/releases/latest/download/surco-1.1.0.apk) · [Release v1.1.0](https://github.com/PEDROZURITA1/surco/releases/tag/v1.1.0) · [Código fuente](https://github.com/PEDROZURITA1/surco)
+
 | Dato | Valor |
 | --- | --- |
-| Archivo | `dist/surco-1.1.0.apk` |
+| Archivo | [`dist/surco-1.1.0.apk`](dist/surco-1.1.0.apk) (adjunto también en la release v1.1.0) |
 | Paquete | `com.pedro.surco` |
 | Versión | 1.1.0 (versionCode 2) |
 | Tamaño | 49 727 441 bytes (47,4 MB) |
@@ -22,7 +24,7 @@ La compilación de depuración usa el paquete `com.pedro.surco.debug` y puede co
 
 ## Instalación y primer arranque
 
-1. Copia `dist/surco-1.1.0.apk` al teléfono y ábrelo, o instálalo por cable con `adb install dist\surco-1.1.0.apk`. Si el sistema lo pide, permite instalar aplicaciones desconocidas para el explorador de archivos que uses.
+1. Descarga `surco-1.1.0.apk` con el enlace de arriba o desde la carpeta `dist/` del repositorio, cópialo al teléfono y ábrelo, o instálalo por cable con `adb install dist\surco-1.1.0.apk`. Si el sistema lo pide, permite instalar aplicaciones desconocidas para el explorador de archivos o el navegador que uses.
 2. Al abrir Surco por primera vez aparece una presentación breve. En la pantalla de permisos pulsa «Conceder acceso a archivos»: se abre un ajuste del sistema con la opción «Permitir acceso a todos los archivos» (en algunos teléfonos aparece en inglés como *Allow access to manage all files*). Actívala y vuelve atrás.
 3. Pulsa «Empezar a escuchar». Surco recorre el almacenamiento, lee las etiquetas y muestra las pistas encontradas. Si hay tarjeta SD, también la revisa.
 4. Las notificaciones son opcionales. Si las permites, los controles de reproducción aparecen en la barra de estado y en la pantalla de bloqueo.
