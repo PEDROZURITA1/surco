@@ -1,6 +1,7 @@
 package com.pedro.surco.data
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Test
 import java.io.ByteArrayInputStream
@@ -178,6 +179,49 @@ class M3uAndBackupTest {
         assertEquals(multiline, M3u.reflowFlattened(multiline))
     }
 
+    @Test
+    fun reflowFlattenedFixesPartialLinesWithoutBreakingExtinfTitles() {
+        val mixed = "#EXTM3U\n" +
+            "#EXTINF:8,Tema con http://ejemplo en el titulo\n" +
+            "http://host/uno.flac http://host/dos.flac\n" +
+            "#EXTM3U #EXTINF:5,Dos\n" +
+            "http://host/tres.flac"
+        val entries = M3u.parse(M3u.reflowFlattened(mixed), null)
+        assertEquals(3, entries.size)
+        assertEquals("http://host/uno.flac", entries[0].path)
+        assertEquals("Tema con http://ejemplo en el titulo", entries[0].title)
+        assertEquals("http://host/dos.flac", entries[1].path)
+        assertEquals("http://host/tres.flac", entries[2].path)
+        assertEquals("Dos", entries[2].title)
+        assertEquals(5L, entries[2].durationSec)
+
+        // Cabecera pegada a #EXTINF sin espacio intermedio.
+        val glued = M3u.parse(M3u.reflowFlattened("#EXTM3U#EXTINF:4,Cuatro\nhttp://host/cuatro.flac"), null)
+        assertEquals(listOf("http://host/cuatro.flac"), glued.map { it.path })
+        assertEquals("Cuatro", glued[0].title)
+        assertEquals(4L, glued[0].durationSec)
+
+        // Una lista normal con un título que contiene un enlace no se toca.
+        val normal = "#EXTM3U\n#EXTINF:12,Mix http://ejemplo/portada\nCancion.flac\n"
+        assertEquals(normal, M3u.reflowFlattened(normal))
+        assertEquals("solo texto", M3u.reflowFlattened("solo texto"))
+
+        // Línea suelta con el enlace pegado tras la coma de #EXTINF.
+        val inline = M3u.parse(M3u.reflowFlattened("#EXTM3U\n#EXTINF:7,https://host/siete.flac"), null)
+        assertEquals("https://host/siete.flac", inline.single().path)
+        assertEquals(7L, inline.single().durationSec)
+        assertNull(inline.single().title)
+    }
+
+    @Test
+    fun oldDownloadEntriesWithoutPlaylistFieldDefaultToAudio() {
+        val json = "{\"id\":1,\"title\":\"a.flac\",\"status\":8,\"downloadedBytes\":1,\"totalBytes\":1," +
+            "\"localUri\":null,\"reason\":0,\"uri\":\"http://host/a.flac\"}"
+        val entry = com.google.gson.Gson().fromJson(json, DownloadEntry::class.java)
+        assertFalse(entry.playlist)
+        assertEquals("a.flac", entry.title)
+    }
+
     // ---------------------------------------------------------------------
     // Copia de seguridad
     // ---------------------------------------------------------------------
@@ -240,6 +284,28 @@ class M3uAndBackupTest {
             zip.closeEntry()
         }
         assertNull(BackupManager.readZip(ByteArrayInputStream(other.toByteArray())))
+    }
+
+    @Test
+    fun readZipRejectsPayloadOverEightMegabytes() {
+        val out = ByteArrayOutputStream()
+        ZipOutputStream(out).use { zip ->
+            zip.putNextEntry(ZipEntry(BackupManager.ENTRY_NAME))
+            val chunk = ByteArray(64 * 1024) { ' '.code.toByte() }
+            // 129 × 64 KiB = 8,25 MiB, por encima del tope de 8 MiB.
+            repeat(129) { zip.write(chunk) }
+            zip.closeEntry()
+        }
+        assertNull(BackupManager.readZip(ByteArrayInputStream(out.toByteArray())))
+
+        // Un JSON normal de pocos kilobytes sí se lee.
+        val small = ByteArrayOutputStream()
+        BackupManager.writeZip(
+            BackupManager.buildPayload("1.2.0", emptyList(), "{}", null, null, null, null),
+            small,
+        )
+        val parsed = BackupManager.readZip(ByteArrayInputStream(small.toByteArray()))
+        assertEquals(1, parsed?.version)
     }
 
     @Test

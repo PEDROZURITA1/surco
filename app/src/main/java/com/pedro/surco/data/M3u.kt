@@ -35,26 +35,52 @@ object M3u {
         return entries
     }
 
+    private val flattenedMarker = Regex("(?<=\\s)(?=#EXTM3U|#EXTINF|https?://)", RegexOption.IGNORE_CASE)
+    private val structuralMarker = Regex("(?<=\\s)(?=#EXTM3U|#EXTINF)", RegexOption.IGNORE_CASE)
+    private val gluedHeader = Regex("(?<=#EXTM3U)(?=#EXTINF)", RegexOption.IGNORE_CASE)
+    private val spacedUrl = Regex("(?<=\\s)(?=https?://)", RegexOption.IGNORE_CASE)
+    private val inlineUrl = Regex("(?<=,)(?=https?://)", RegexOption.IGNORE_CASE)
+
     /**
-     * Recompone una lista M3U que llegó aplanada en una sola línea, por ejemplo al pegarla en
-     * un campo de texto que cambia los saltos de línea por espacios. Solo actúa si no hay
-     * saltos y el texto contiene marcas de lista; inserta un salto antes de cada #EXTINF y de
-     * cada enlace http(s).
+     * Recompone una lista M3U que llegó aplanada, por ejemplo al pegarla en un campo de texto
+     * que cambia los saltos de línea por espacios. Trabaja línea por línea y solo toca las que
+     * mezclan varias piezas: una con marcas #EXTM3U/#EXTINF precedidas de espacio (o la
+     * cabecera pegada a #EXTINF), la cabecera #EXTM3U seguida de enlaces y una línea de enlaces
+     * separados por espacios. Un #EXTINF normal cuyo título contenga un enlace se deja intacto.
+     * El texto sin nada que recomponer se devuelve tal cual.
      */
     fun reflowFlattened(text: String): String {
-        if ('\n' in text || '\r' in text) return text
-        if (!text.startsWith("#EXTM3U", ignoreCase = true) && !text.contains("#EXTINF", ignoreCase = true)) {
+        if (!text.contains("#EXTM3U", ignoreCase = true) && !text.contains("#EXTINF", ignoreCase = true)) {
             return text
         }
-        val out = StringBuilder(text.length + 16)
-        for (i in text.indices) {
-            val atMarker = text.regionMatches(i, "#EXTINF", 0, 7, ignoreCase = true) ||
-                text.regionMatches(i, "http://", 0, 7, ignoreCase = true) ||
-                text.regionMatches(i, "https://", 0, 8, ignoreCase = true)
-            if (i > 0 && atMarker && out.isNotEmpty() && out.last() != '\n') out.append('\n')
-            out.append(text[i])
+        var changed = false
+        val normalized = text.replace("\r\n", "\n").replace('\r', '\n')
+        val rebuilt = normalized.lines().joinToString("\n") { line ->
+            val split = reflowLine(line)
+            if (split != line) changed = true
+            split
         }
-        return out.toString()
+        return if (changed) rebuilt else text
+    }
+
+    private fun reflowLine(line: String): String {
+        val trimmed = line.trimStart()
+        if (structuralMarker.containsMatchIn(line) || (gluedHeader.containsMatchIn(line) && trimmed.startsWith("#EXTM3U", ignoreCase = true))) {
+            val withMarkers = flattenedMarker.replace(gluedHeader.replace(line, "\n"), "\n")
+            return inlineUrl.replace(withMarkers, "\n")
+        }
+        // "#EXTINF:7,https://…": el enlace pegado detrás de la coma pasa a su propia línea.
+        if (trimmed.startsWith("#EXTINF:", ignoreCase = true) && inlineUrl.containsMatchIn(line)) {
+            return inlineUrl.replace(line, "\n")
+        }
+        if (trimmed.startsWith("#EXTM3U", ignoreCase = true) && trimmed.length > 7 && trimmed[7].isWhitespace()) {
+            return spacedUrl.replace(line, "\n")
+        }
+        val isUrlLine = trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)
+        if (isUrlLine && spacedUrl.containsMatchIn(line)) {
+            return spacedUrl.replace(line, "\n")
+        }
+        return line
     }
 
     fun resolvePath(raw: String, baseDir: String?): String {

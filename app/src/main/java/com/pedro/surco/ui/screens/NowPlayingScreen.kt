@@ -630,10 +630,12 @@ fun NowPlayingScreen(
                 showTuning = true
             })
             if (track != null) {
-                SheetAction(Icons.Rounded.Lyrics, "Editar letra (LRC)", {
-                    showMore = false
-                    onEditLyrics(track)
-                })
+                if (!track.isCueTrack) {
+                    SheetAction(Icons.Rounded.Lyrics, "Editar letra (LRC)", {
+                        showMore = false
+                        onEditLyrics(track)
+                    })
+                }
                 if (track.canEditTags) {
                     SheetAction(Icons.Rounded.Edit, "Editar etiquetas", {
                         showMore = false
@@ -841,6 +843,7 @@ private fun LyricsSheet(
             InitialLyrics.Loaded(runCatching { LyricsLoader.load(track) }.getOrDefault(ParsedLyrics()))
         }
     }
+    val canEdit = !track.isCueTrack
     SurcoSheet(onDismiss = onDismiss) {
         Row(
             modifier = Modifier.fillMaxWidth().padding(start = 22.dp, end = 14.dp),
@@ -865,14 +868,16 @@ private fun LyricsSheet(
                     overflow = TextOverflow.Ellipsis,
                 )
             }
-            SurcoIconButton(
-                icon = Icons.Rounded.Edit,
-                contentDescription = "Editar letra",
-                onClick = onEditLyrics,
-                tint = Copper,
-                size = 40.dp,
-                iconSize = 21.dp,
-            )
+            if (canEdit) {
+                SurcoIconButton(
+                    icon = Icons.Rounded.Edit,
+                    contentDescription = "Editar letra",
+                    onClick = onEditLyrics,
+                    tint = Copper,
+                    size = 40.dp,
+                    iconSize = 21.dp,
+                )
+            }
         }
         Spacer(Modifier.height(8.dp))
         when (val current = lyrics) {
@@ -905,13 +910,21 @@ private fun LyricsSheet(
                             Spacer(Modifier.height(10.dp))
                         }
                     }
-                    else -> EmptyState(
-                        icon = Icons.Rounded.Subtitles,
-                        title = "Sin letras para esta pista",
-                        message = "Escribe la letra con el editor LRC (con marcas de tiempo o en texto plano) y se guardará como archivo .lrc junto al audio. También puedes incrustarla desde el editor de etiquetas.",
-                        actionText = "Escribir letra",
-                        onAction = onEditLyrics,
-                    )
+                    else -> if (canEdit) {
+                        EmptyState(
+                            icon = Icons.Rounded.Subtitles,
+                            title = "Sin letras para esta pista",
+                            message = "Escribe la letra con el editor LRC (con marcas de tiempo o en texto plano) y se guardará como archivo .lrc junto al audio. También puedes incrustarla desde el editor de etiquetas.",
+                            actionText = "Escribir letra",
+                            onAction = onEditLyrics,
+                        )
+                    } else {
+                        EmptyState(
+                            icon = Icons.Rounded.Subtitles,
+                            title = "Sin letras para esta pista",
+                            message = "Las pistas de una hoja CUE comparten el archivo .lrc de la imagen. Añade un .lrc con el mismo nombre que el audio y marcas de tiempo contadas desde el inicio del archivo; Surco recorta la letra que cae dentro de cada pista.",
+                        )
+                    }
                 }
             }
         }

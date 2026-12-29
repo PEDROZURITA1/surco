@@ -23,6 +23,8 @@ data class ScanResult(
     val added: Int,
     val removed: Int,
     val totalFilesFound: Int,
+    /** Falso cuando ninguna raíz de escaneo está disponible (carpeta desmontada, sin permiso…). */
+    val libraryRootAvailable: Boolean = true,
 )
 
 class LibraryScanner(
@@ -39,7 +41,13 @@ class LibraryScanner(
         onProgress: (done: Int, total: Int) -> Unit = { _, _ -> },
     ): ScanResult = withContext(Dispatchers.IO) {
         folderCoverCache.clear()
-        val files = collectAudioFiles(scanRoots())
+        val roots = scanRoots()
+        if (roots.isEmpty()) {
+            // Sin raíces disponibles (por ejemplo, una carpeta personalizada en una tarjeta
+            // desmontada) se conserva la biblioteca anterior en vez de vaciarla.
+            return@withContext ScanResult(previous, 0, 0, 0, libraryRootAvailable = false)
+        }
+        val files = collectAudioFiles(roots)
         val total = files.size
         onProgress(0, total)
         if (total == 0) {
@@ -65,10 +73,17 @@ class LibraryScanner(
                                 extractCueTracks(file, binding)
                             } else {
                                 val cached = previousByPath[path]?.takeIf { !it.isCueTrack && it.cueSheet == null }
+                                // Si la pista no tenía carátula, se vuelve a mirar la carpeta para
+                                // detectar un cover.jpg añadido después del escaneo anterior.
+                                val artUpToDate = cached != null && if (cached.artPath != null) {
+                                    File(cached.artPath).isFile
+                                } else {
+                                    folderCoverArt(file.parent.orEmpty()) == null
+                                }
                                 val candidate = if (path !in forcePaths &&
                                     cached != null && cached.sizeBytes == file.length() &&
                                     cached.modifiedMs == file.lastModified() &&
-                                    (cached.artPath == null || File(cached.artPath).isFile)
+                                    artUpToDate
                                 ) {
                                     val lyricsNow = !cached.embeddedLyrics.isNullOrBlank() || findSidecar(file) != null
                                     if (lyricsNow != cached.hasLyrics) cached.copy(hasLyrics = lyricsNow) else cached
@@ -233,7 +248,8 @@ class LibraryScanner(
             if (totalMs > 0L && start >= totalMs - 250L) return@forEachIndexed
             val nextStart = sorted.getOrNull(index + 1)?.startMs
             val end: Long = when {
-                nextStart != null && nextStart > start -> nextStart
+                // Si la hoja CUE se alarga más que el audio real, la pista termina con el archivo.
+                nextStart != null && nextStart > start -> if (totalMs > 0L) minOf(nextStart, totalMs) else nextStart
                 totalMs > start -> totalMs
                 else -> return@forEachIndexed
             }

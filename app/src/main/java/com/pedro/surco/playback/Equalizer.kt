@@ -221,10 +221,11 @@ object AutoEqParser {
                 continue
             }
             val rest = match.groupValues[3]
-            val fc = fcRegex.find(rest)?.groupValues?.get(1)?.let(::parseNum) ?: continue
-            val gain = gainRegex.find(rest)?.groupValues?.get(1)?.let(::parseNum) ?: continue
+            val fc = fcRegex.find(rest)?.groupValues?.get(1)?.let(::parseNum)
+            val gain = gainRegex.find(rest)?.groupValues?.get(1)?.let(::parseNum)
             val q = qRegex.find(rest)?.groupValues?.get(1)?.let(::parseNum) ?: 0.707f
-            if (filters.size >= EQ_FILTER_MAX) {
+            // Una línea Filter sin Fc o Gain legibles también cuenta como ignorada.
+            if (fc == null || gain == null || filters.size >= EQ_FILTER_MAX) {
                 ignored++
                 continue
             }
@@ -249,6 +250,10 @@ private data class EqBackup(
 )
 
 private fun roundHalfDb(value: Float): Float = (value * 2f).roundToInt() / 2f
+
+/** Limita un valor finito al rango [min]..[max]; NaN o infinito pasan a [fallback]. */
+internal fun Float.finiteClamped(min: Float, max: Float, fallback: Float = 0f): Float =
+    if (isFinite()) coerceIn(min, max) else fallback
 
 private fun matchPreset(gains: List<Float>, preampDb: Float): String {
     for (preset in EQ_PRESETS) {
@@ -381,9 +386,9 @@ class EqualizerController(context: Context) {
     fun updateFilter(index: Int, filter: EqFilter) {
         if (index !in snapshot.filters.indices) return
         val clean = filter.copy(
-            freqHz = filter.freqHz.coerceIn(EQ_FREQ_MIN, EQ_FREQ_MAX),
-            q = filter.q.coerceIn(EQ_Q_MIN, EQ_Q_MAX),
-            gainDb = filter.gainDb.coerceIn(-EQ_FILTER_GAIN_MAX, EQ_FILTER_GAIN_MAX),
+            freqHz = filter.freqHz.finiteClamped(EQ_FREQ_MIN, EQ_FREQ_MAX, 1000f),
+            q = filter.q.finiteClamped(EQ_Q_MIN, EQ_Q_MAX, 1f),
+            gainDb = filter.gainDb.finiteClamped(-EQ_FILTER_GAIN_MAX, EQ_FILTER_GAIN_MAX),
         )
         if (snapshot.filters[index] == clean) return
         val filters = snapshot.filters.toMutableList()
@@ -491,20 +496,28 @@ class EqualizerController(context: Context) {
     fun importState(json: String): Boolean {
         val backup = runCatching { gson.fromJson(json, EqBackup::class.java) }.getOrNull() ?: return false
         return runCatching {
-            val current = sanitize(backup.current)
+            // Gson no llama al constructor: un JSON incompleto puede dejar campos nulos o con NaN.
+            val rawCurrent: EqSettings? = backup.current
+            val current = sanitize(rawCurrent)
             val restoredProfiles = LinkedHashMap<String, EqSettings>()
-            backup.profiles?.forEach { (key, value) -> if (key.isNotBlank()) restoredProfiles[key] = sanitize(value) }
+            val rawProfiles: Map<String, EqSettings?>? = backup.profiles
+            rawProfiles?.forEach { (rawKey, rawValue) ->
+                val key: String? = rawKey
+                if (!key.isNullOrBlank()) restoredProfiles[key] = sanitize(rawValue)
+            }
+            val perOutput = backup.perOutput
+            val storedActive: String? = backup.activeKey
             profiles.clear()
             profiles.putAll(restoredProfiles)
-            _perOutput.value = backup.perOutput
-            activeKey = backup.activeKey?.takeIf { it.isNotBlank() }
+            _perOutput.value = perOutput
+            activeKey = storedActive?.takeIf { it.isNotBlank() }
             _activeOutputKey.value = activeKey
             val next = current.copy(revision = snapshot.revision + 1)
             snapshot = next
             _state.value = next
             persist(next)
             prefs.edit()
-                .putBoolean(KEY_PER_OUTPUT, backup.perOutput)
+                .putBoolean(KEY_PER_OUTPUT, perOutput)
                 .putString(KEY_ACTIVE_OUTPUT, activeKey)
                 .apply()
             persistProfilesLocked()
@@ -512,19 +525,35 @@ class EqualizerController(context: Context) {
         }.getOrDefault(false)
     }
 
-    private fun sanitize(raw: EqSettings): EqSettings {
-        val gains = raw.gainsDb
-        val cleanGains = if (gains.size == BANDS.size) gains.map { it.coerceIn(EQ_MIN_DB, EQ_MAX_DB) } else List(BANDS.size) { 0f }
-        val cleanFilters = raw.filters.take(EQ_FILTER_MAX).map {
-            it.copy(
-                freqHz = it.freqHz.coerceIn(EQ_FREQ_MIN, EQ_FREQ_MAX),
-                q = it.q.coerceIn(EQ_Q_MIN, EQ_Q_MAX),
-                gainDb = it.gainDb.coerceIn(-EQ_FILTER_GAIN_MAX, EQ_FILTER_GAIN_MAX),
-            )
+    private fun sanitize(raw: EqSettings?): EqSettings {
+        if (raw == null) return EqSettings()
+        val gains: List<Float>? = raw.gainsDb
+        val cleanGains = if (gains?.size == BANDS.size) {
+            gains.map { it.finiteClamped(EQ_MIN_DB, EQ_MAX_DB) }
+        } else {
+            List(BANDS.size) { 0f }
         }
-        return raw.copy(
-            preampDb = raw.preampDb.coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB),
+        val rawFilters: List<EqFilter?>? = raw.filters
+        val cleanFilters = rawFilters.orEmpty().take(EQ_FILTER_MAX).map { rawFilter ->
+            if (rawFilter == null) {
+                EqFilter()
+            } else {
+                val type: EqFilterType? = rawFilter.type
+                EqFilter(
+                    type = type ?: EqFilterType.PEAKING,
+                    freqHz = rawFilter.freqHz.finiteClamped(EQ_FREQ_MIN, EQ_FREQ_MAX, 1000f),
+                    q = rawFilter.q.finiteClamped(EQ_Q_MIN, EQ_Q_MAX, 1f),
+                    gainDb = rawFilter.gainDb.finiteClamped(-EQ_FILTER_GAIN_MAX, EQ_FILTER_GAIN_MAX),
+                )
+            }
+        }
+        val rawPreset: String? = raw.presetId
+        return EqSettings(
+            enabled = raw.enabled,
+            preampDb = raw.preampDb.finiteClamped(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB),
             gainsDb = cleanGains,
+            presetId = rawPreset?.takeIf { it.isNotBlank() } ?: PRESET_FLAT,
+            useParametric = raw.useParametric,
             filters = cleanFilters,
             revision = 0L,
         )
@@ -536,12 +565,12 @@ class EqualizerController(context: Context) {
 
     private fun load(): EqSettings {
         val enabled = prefs.getBoolean(KEY_ENABLED, false)
-        val preamp = prefs.getFloat(KEY_PREAMP, 0f).coerceIn(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB)
+        val preamp = prefs.getFloat(KEY_PREAMP, 0f).finiteClamped(EQ_PREAMP_MIN_DB, EQ_PREAMP_MAX_DB)
         val rawGains = prefs.getString(KEY_GAINS, null)
         val gains = if (rawGains.isNullOrBlank()) {
             List(BANDS.size) { 0f }
         } else {
-            val parsed = rawGains.split(',').mapNotNull { it.trim().toFloatOrNull() }
+            val parsed = rawGains.split(',').mapNotNull { it.trim().toFloatOrNull()?.takeIf { v -> v.isFinite() } }
             if (parsed.size == BANDS.size) parsed.map { it.coerceIn(EQ_MIN_DB, EQ_MAX_DB) }
             else List(BANDS.size) { 0f }
         }
@@ -557,14 +586,16 @@ class EqualizerController(context: Context) {
             }.getOrDefault(emptyList())
         }
         val useParametric = prefs.getBoolean(KEY_USE_PARAMETRIC, false)
-        return EqSettings(
-            enabled = enabled,
-            preampDb = preamp,
-            gainsDb = gains,
-            presetId = presetId,
-            useParametric = useParametric,
-            filters = filters,
-            revision = 0L,
+        return sanitize(
+            EqSettings(
+                enabled = enabled,
+                preampDb = preamp,
+                gainsDb = gains,
+                presetId = presetId,
+                useParametric = useParametric,
+                filters = filters,
+                revision = 0L,
+            )
         )
     }
 
@@ -583,8 +614,11 @@ class EqualizerController(context: Context) {
         val raw = prefs.getString(KEY_PROFILES, null) ?: return
         runCatching {
             val type = object : TypeToken<Map<String, EqSettings>>() {}.type
-            val map: Map<String, EqSettings>? = gson.fromJson(raw, type)
-            map?.forEach { (key, value) -> profiles[key] = sanitize(value) }
+            val map: Map<String, EqSettings?>? = gson.fromJson(raw, type)
+            map?.forEach { (rawKey, value) ->
+                val key: String? = rawKey
+                if (!key.isNullOrBlank()) profiles[key] = sanitize(value)
+            }
         }
     }
 

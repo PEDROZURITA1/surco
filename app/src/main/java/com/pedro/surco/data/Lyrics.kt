@@ -209,17 +209,45 @@ object LyricsLoader {
         return LibraryScanner.findSidecar(File(track.path))
     }
 
-    fun hasAnyLyrics(track: Track): Boolean =
-        !track.embeddedLyrics.isNullOrBlank() || sidecarFile(track) != null
+    fun hasAnyLyrics(track: Track): Boolean {
+        // Las pistas de una hoja CUE comparten el .lrc de la imagen; hay que ver si la ventana
+        // de tiempo de esa pista contiene alguna línea.
+        if (track.clipStartMs != null) return !load(track).isEmpty
+        return !track.embeddedLyrics.isNullOrBlank() || sidecarFile(track) != null
+    }
 
     fun load(track: Track): ParsedLyrics {
+        val start = track.clipStartMs
         val sidecar = sidecarFile(track)
         if (sidecar != null) {
             val sidecarText = runCatching { sidecar.readText(Charsets.UTF_8) }.getOrNull()
             val parsed = LyricsParser.parse(sidecarText)
-            if (!parsed.isEmpty) return parsed
+            val windowed = if (start != null) windowLyrics(parsed, start, track.clipEndMs) else parsed
+            if (!windowed.isEmpty) return windowed
         }
-        return LyricsParser.parse(track.embeddedLyrics)
+        val embedded = LyricsParser.parse(track.embeddedLyrics)
+        return if (start != null) windowLyrics(embedded, start, track.clipEndMs) else embedded
+    }
+
+    /**
+     * Recorta una letra con marcas de tiempo a la ventana [clipStartMs, clipEndMs) de una pista
+     * CUE y desplaza sus tiempos para que empiecen en 0 al reproducir esa pista. La letra sin
+     * marcas de tiempo solo se asigna a la primera pista (la que empieza en 0).
+     */
+    fun windowLyrics(parsed: ParsedLyrics, clipStartMs: Long, clipEndMs: Long?): ParsedLyrics {
+        val start = clipStartMs.coerceAtLeast(0L)
+        if (!parsed.synced) return if (start == 0L) parsed else ParsedLyrics()
+        val until = clipEndMs?.takeIf { it > start } ?: Long.MAX_VALUE
+        val lines = parsed.lines
+            .filter { it.timeMs >= start && it.timeMs < until }
+            .map { line ->
+                line.copy(
+                    timeMs = (line.timeMs - start).coerceAtLeast(0L),
+                    words = line.words.map { it.copy(timeMs = (it.timeMs - start).coerceAtLeast(0L)) },
+                )
+            }
+        if (start == 0L && lines.size == parsed.lines.size) return parsed
+        return ParsedLyrics(lines = lines, plain = null, synced = lines.isNotEmpty())
     }
 
     /** Texto editable para el editor LRC: usa el .lrc existente tal cual o la letra incrustada. */

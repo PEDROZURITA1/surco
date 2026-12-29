@@ -394,12 +394,12 @@ class PlaybackService : MediaLibraryService() {
         ): ListenableFuture<LibraryResult<MediaItem>> {
             app.libraryRepository.loadIfNeeded()
             val node = MediaTree.item(itemId, app.libraryRepository.state.value)
-                ?: return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+                ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
             val item = if (node.trackId != null) {
                 app.libraryRepository.findTrack(node.trackId)?.let { itemFor(it) }
             } else {
                 folderItem(node)
-            } ?: return Futures.immediateFuture(LibraryResult.ofError(LibraryResult.RESULT_ERROR_BAD_VALUE))
+            } ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
             return Futures.immediateFuture(LibraryResult.ofItem(item, null))
         }
 
@@ -807,7 +807,11 @@ class PlaybackService : MediaLibraryService() {
         override fun onTimelineChanged(timeline: Timeline, reason: Int) {
             if (restoring) return
             persistAndRefreshWidget()
-            sendMusicBroadcast(ACTION_QUEUE_CHANGED)
+            // Los avisos de fuente (duración, recorte CUE, etc.) también llegan aquí y no
+            // cambian la cola; solo se avisa cuando la lista de pistas cambia de verdad.
+            if (reason == Player.TIMELINE_CHANGE_REASON_PLAYLIST_CHANGED) {
+                sendMusicBroadcast(ACTION_QUEUE_CHANGED)
+            }
         }
     }
 

@@ -40,11 +40,16 @@ class DownloadService : Service() {
         val app = application as SurcoApp
         val initial = app.downloadRepository.entries.value
         val activeNow = activeOf(initial)
+        // startForeground() es obligatorio aunque la cola ya se haya vaciado antes de que el
+        // sistema entregue este intent (por ejemplo, una lista M3U cuyas pistas fallan al
+        // instante). Si se llama a stopSelf() sin pasar por startForeground(), Android lanza
+        // ForegroundServiceDidNotStartInTimeException.
+        startForegroundInternal(activeNow)
         if (activeNow.isEmpty()) {
+            stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf()
             return START_NOT_STICKY
         }
-        startForegroundInternal(activeNow)
         if (collectorJob?.isActive != true) {
             collectorJob = scope.launch {
                 app.downloadRepository.entries.collectLatest { entries ->
@@ -82,8 +87,13 @@ class DownloadService : Service() {
         val known = active.filter { it.totalBytes > 0L }
         val downloaded = active.sumOf { it.downloadedBytes }
         val total = active.sumOf { if (it.totalBytes > 0L) it.totalBytes else 0L }
-        val title = if (active.size == 1) active[0].title else "Descargando ${active.size} archivos"
+        val title = when (active.size) {
+            0 -> "Descargas de Surco"
+            1 -> active[0].title
+            else -> "Descargando ${active.size} archivos"
+        }
         val text = when {
+            active.isEmpty() -> "Preparando la cola…"
             active.size == 1 -> DownloadRepository.statusLabel(active[0])
             running.isNotEmpty() -> "${running.size} en curso · ${active.size - running.size} en cola"
             else -> "${active.size} en cola"

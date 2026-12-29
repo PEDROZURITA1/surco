@@ -4,6 +4,7 @@ import android.content.Context
 import com.google.gson.Gson
 import com.google.gson.JsonParser
 import com.google.gson.reflect.TypeToken
+import com.pedro.surco.BuildConfig
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -286,7 +287,7 @@ class ScrobbleRepository(context: Context) {
             readTimeout = 12_000
             doOutput = true
             setRequestProperty("Content-Type", contentType)
-            setRequestProperty("User-Agent", "Surco/1.1 (Android)")
+            setRequestProperty("User-Agent", "Surco/${BuildConfig.VERSION_NAME} (Android)")
             headers.forEach { (key, value) -> setRequestProperty(key, value) }
         }
         try {

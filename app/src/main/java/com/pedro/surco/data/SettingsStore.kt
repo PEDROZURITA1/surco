@@ -5,6 +5,7 @@ import com.google.gson.Gson
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.File
 
 /** Ajustes de reproducción y de interfaz que no dependen del ecualizador ni del scrobbling. */
 data class AppSettings(
@@ -70,8 +71,12 @@ class SettingsStore(context: Context) {
 
     fun setSkipSilence(value: Boolean) = update { it.copy(skipSilence = value) }
     fun setFadeMs(value: Int) = update { it.copy(fadeMs = value.coerceIn(0, 12_000)) }
-    fun setSpeed(value: Float) = update { it.copy(speed = value.coerceIn(0.5f, 2.0f)) }
-    fun setPitchSemitones(value: Float) = update { it.copy(pitchSemitones = value.coerceIn(-12f, 12f)) }
+    fun setSpeed(value: Float) {
+        if (value.isFinite()) update { it.copy(speed = value.coerceIn(0.5f, 2.0f)) }
+    }
+    fun setPitchSemitones(value: Float) {
+        if (value.isFinite()) update { it.copy(pitchSemitones = value.coerceIn(-12f, 12f)) }
+    }
     fun resetPlaybackTuning() = update { it.copy(speed = 1f, pitchSemitones = 0f) }
     fun setHeadsetClicks(value: Boolean) = update { it.copy(headsetClicks = value) }
     fun setLyricsOffsetMs(value: Int) {
@@ -81,6 +86,7 @@ class SettingsStore(context: Context) {
     fun setLyricsInNotification(value: Boolean) = update { it.copy(lyricsInNotification = value) }
     fun setAmoled(value: Boolean) = update { it.copy(amoled = value) }
     fun setUiScale(value: Float) {
+        if (!value.isFinite()) return
         val snapped = (value * 20f).toInt() / 20f
         update { it.copy(uiScale = snapped.coerceIn(0.85f, 1.3f)) }
     }
@@ -92,37 +98,46 @@ class SettingsStore(context: Context) {
 
     fun importState(json: String): Boolean = runCatching {
         val backup = gson.fromJson(json, SettingsBackup::class.java) ?: return false
-        val loaded = backup.settings
+        val loaded: AppSettings? = backup.settings
+        if (loaded == null) return false
         val clean = AppSettings(
             skipSilence = loaded.skipSilence,
             fadeMs = loaded.fadeMs.coerceIn(0, 12_000),
-            speed = loaded.speed.coerceIn(0.5f, 2.0f),
-            pitchSemitones = loaded.pitchSemitones.coerceIn(-12f, 12f),
+            speed = loaded.speed.finiteClamped(0.5f, 2.0f, 1f),
+            pitchSemitones = loaded.pitchSemitones.finiteClamped(-12f, 12f, 0f),
             headsetClicks = loaded.headsetClicks,
             lyricsOffsetMs = loaded.lyricsOffsetMs.coerceIn(-10_000, 10_000),
             lyricsInNotification = loaded.lyricsInNotification,
             amoled = loaded.amoled,
-            uiScale = loaded.uiScale.coerceIn(0.85f, 1.3f),
+            uiScale = loaded.uiScale.finiteClamped(0.85f, 1.3f, 1f),
             visualizer = loaded.visualizer,
             autoRescan = loaded.autoRescan,
             scrobbleBroadcast = loaded.scrobbleBroadcast,
         )
         _settings.value = clean
         persistSettings(clean)
-        setMusicFolder(backup.musicFolder)
+        // La carpeta de la copia solo se aplica si existe en este dispositivo; si no, se conserva la actual.
+        val currentFolder = _musicFolder.value
+        val backupFolder = backup.musicFolder?.trim()?.takeIf { it.isNotEmpty() }
+        val targetFolder = when {
+            backupFolder == null -> null
+            runCatching { File(backupFolder).let { it.isDirectory && it.canRead() } }.getOrDefault(false) -> backupFolder
+            else -> currentFolder
+        }
+        setMusicFolder(targetFolder)
         true
     }.getOrDefault(false)
 
     private fun loadSettings(): AppSettings = AppSettings(
         skipSilence = prefs.getBoolean(KEY_SKIP_SILENCE, false),
         fadeMs = prefs.getInt(KEY_FADE_MS, 0).coerceIn(0, 12_000),
-        speed = prefs.getFloat(KEY_SPEED, 1f).coerceIn(0.5f, 2.0f),
-        pitchSemitones = prefs.getFloat(KEY_PITCH, 0f).coerceIn(-12f, 12f),
+        speed = prefs.getFloat(KEY_SPEED, 1f).finiteClamped(0.5f, 2.0f, 1f),
+        pitchSemitones = prefs.getFloat(KEY_PITCH, 0f).finiteClamped(-12f, 12f, 0f),
         headsetClicks = prefs.getBoolean(KEY_HEADSET_CLICKS, false),
         lyricsOffsetMs = prefs.getInt(KEY_LYRICS_OFFSET, 0).coerceIn(-10_000, 10_000),
         lyricsInNotification = prefs.getBoolean(KEY_LYRICS_NOTIFICATION, true),
         amoled = prefs.getBoolean(KEY_AMOLED, false),
-        uiScale = prefs.getFloat(KEY_UI_SCALE, 1f).coerceIn(0.85f, 1.3f),
+        uiScale = prefs.getFloat(KEY_UI_SCALE, 1f).finiteClamped(0.85f, 1.3f, 1f),
         visualizer = prefs.getBoolean(KEY_VISUALIZER, false),
         autoRescan = prefs.getBoolean(KEY_AUTO_RESCAN, true),
         scrobbleBroadcast = prefs.getBoolean(KEY_SCROBBLE_BROADCAST, true),
@@ -163,3 +178,6 @@ class SettingsStore(context: Context) {
         private const val KEY_SCROBBLE_BROADCAST = "scrobble_broadcast"
     }
 }
+
+private fun Float.finiteClamped(min: Float, max: Float, fallback: Float): Float =
+    if (isFinite()) coerceIn(min, max) else fallback

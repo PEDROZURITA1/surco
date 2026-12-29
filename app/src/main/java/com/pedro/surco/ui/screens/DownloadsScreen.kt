@@ -71,6 +71,7 @@ import com.pedro.surco.ui.theme.Surface3
 import com.pedro.surco.ui.theme.TextMuted
 import com.pedro.surco.ui.theme.TextPrimary
 import com.pedro.surco.ui.theme.TextSecondary
+import kotlinx.coroutines.delay
 import java.io.File
 
 @Composable
@@ -113,6 +114,16 @@ fun DownloadsScreen(
             }
             knownCompletedIds = completedNow
             initialized = true
+        }
+    }
+
+    // Los avisos de inicio (por ejemplo «Leyendo la lista M3U…») se borran solos; los errores
+    // se quedan hasta que se edita el campo o se envía otra descarga.
+    LaunchedEffect(message, messageIsError) {
+        val current = message
+        if (current != null && !messageIsError) {
+            delay(5000)
+            if (message == current) message = null
         }
     }
 
@@ -340,7 +351,7 @@ private fun DownloadCard(
                 iconSize = 20.dp,
             )
         }
-        if (entry.status == DownloadRepository.STATUS_RUNNING || entry.status == DownloadRepository.STATUS_PAUSED) {
+        if (!entry.playlist && (entry.status == DownloadRepository.STATUS_RUNNING || entry.status == DownloadRepository.STATUS_PAUSED)) {
             val fraction = if (entry.totalBytes > 0L) {
                 (entry.downloadedBytes.toFloat() / entry.totalBytes).coerceIn(0f, 1f)
             } else 0f

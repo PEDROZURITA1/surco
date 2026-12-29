@@ -10,6 +10,7 @@ import com.pedro.surco.BuildConfig
 import com.pedro.surco.OpenRequest
 import com.pedro.surco.SurcoApp
 import com.pedro.surco.data.BackupManager
+import com.pedro.surco.data.BackupTrackRef
 import com.pedro.surco.data.FlacTagEditor
 import com.pedro.surco.data.LibraryUiState
 import com.pedro.surco.data.LyricsLoader
@@ -300,6 +301,18 @@ class SurcoViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             library.setScanning(false)
             toast("No se pudo completar el escaneo")
+            return
+        }
+        if (!result.libraryRootAvailable) {
+            // La carpeta elegida no está montada o no se puede leer: no se vacía la biblioteca.
+            library.setScanning(false)
+            if (!silent) {
+                val custom = app.settingsStore.musicFolder.value
+                toast(
+                    if (!custom.isNullOrBlank()) "Tu carpeta de música no está disponible ahora mismo"
+                    else "No se pudo acceder al almacenamiento"
+                )
+            }
             return
         }
         library.applyScan(result)
@@ -610,6 +623,12 @@ class SurcoViewModel(application: Application) : AndroidViewModel(application) {
     // ---------------------------------------------------------------------
 
     fun saveLyrics(track: Track, text: String) {
+        if (track.isCueTrack) {
+            // Todas las pistas de una hoja CUE comparten el .lrc de la imagen; guardar desde una
+            // de ellas sobrescribiría la letra de las demás.
+            toast("Las pistas de una hoja CUE comparten el .lrc de la imagen y no se editan desde aquí")
+            return
+        }
         viewModelScope.launch {
             val clean = text.trim()
             val ok = withContext(Dispatchers.IO) {
@@ -660,18 +679,23 @@ class SurcoViewModel(application: Application) : AndroidViewModel(application) {
                 runCatching {
                     val payload = app.contentResolver.openInputStream(uri)?.use { BackupManager.readZip(it) }
                         ?: error("El archivo no es una copia de seguridad de Surco")
+                    if (payload.version < 1) error("La copia no tiene un formato reconocido")
                     if (payload.version > BACKUP_VERSION) error("La copia es de una versión más reciente de Surco")
+                    val maybeTracks: List<BackupTrackRef>? = payload.tracks
+                    val refs = maybeTracks.orEmpty()
+                    val collectionsJson: String? = payload.collectionsJson
+                    if (collectionsJson.isNullOrBlank()) error("La copia no contiene colecciones")
                     val currentTracks = library.tracksSnapshot()
-                    val remap = if (payload.tracks.isNotEmpty()) {
-                        BackupManager.buildIdRemap(payload.tracks, currentTracks)
+                    val remap = if (refs.isNotEmpty()) {
+                        BackupManager.buildIdRemap(refs, currentTracks)
                     } else null
-                    val matched = if (remap != null) BackupManager.countMatched(payload.tracks, remap) else 0
-                    if (!library.restoreCollectionsJson(payload.collectionsJson, remap)) error("No se pudieron leer las colecciones")
+                    val matched = if (remap != null) BackupManager.countMatched(refs, remap) else 0
+                    if (!library.restoreCollectionsJson(collectionsJson, remap)) error("No se pudieron leer las colecciones")
                     payload.equalizerJson?.takeIf { it.isNotBlank() }?.let { app.equalizerController.importState(it) }
                     payload.audioFxJson?.takeIf { it.isNotBlank() }?.let { app.audioFxController.importState(it) }
                     payload.settingsJson?.takeIf { it.isNotBlank() }?.let { app.settingsStore.importState(it) }
                     payload.scrobbleJson?.takeIf { it.isNotBlank() }?.let { app.scrobbleRepository.importState(it) }
-                    "Copia restaurada · ${matched} de ${payload.tracks.size} pistas enlazadas"
+                    "Copia restaurada · $matched de ${refs.size} pistas enlazadas"
                 }
             }
             outcome.onSuccess { message ->

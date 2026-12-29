@@ -250,6 +250,81 @@ class CueAndLrcEditorTest {
     }
 
     @Test
+    fun cueTrackLyricsAreWindowedAndShiftedToTrackStart() {
+        val parsed = LyricsParser.parse(
+            "[00:00.50]Uno\n" +
+                "[00:03.00]<00:03.00>Dos <00:03.50>palabras\n" +
+                "[00:07.00]Tres\n" +
+                "[00:12.00]<00:12.00>Cuatro <00:12.50>eco\n" +
+                "[00:25.00]Cinco\n",
+        )
+        val first = LyricsLoader.windowLyrics(parsed, 0L, 10_000L)
+        assertEquals(listOf("Uno", "Dos palabras", "Tres"), first.lines.map { it.text })
+        assertEquals(listOf(500L, 3000L, 7000L), first.lines.map { it.timeMs })
+
+        val second = LyricsLoader.windowLyrics(parsed, 10_000L, 20_000L)
+        val line = second.lines.single()
+        assertEquals("Cuatro eco", line.text)
+        assertEquals(2000L, line.timeMs)
+        assertEquals(listOf(2000L, 2500L), line.words.map { it.timeMs })
+
+        val third = LyricsLoader.windowLyrics(parsed, 20_000L, null)
+        assertEquals("Cinco", third.lines.single().text)
+        assertEquals(5000L, third.lines.single().timeMs)
+
+        // Ventana sin líneas: letra vacía y sin marcas.
+        val empty = LyricsLoader.windowLyrics(parsed, 30_000L, 40_000L)
+        assertTrue(empty.isEmpty)
+        assertFalse(empty.synced)
+
+        // La letra sin tiempos solo se asigna a la primera pista (la que empieza en 0).
+        val plain = LyricsParser.parse("Solo texto\nOtra línea")
+        assertEquals(plain, LyricsLoader.windowLyrics(plain, 0L, 10_000L))
+        assertTrue(LyricsLoader.windowLyrics(plain, 10_000L, 20_000L).isEmpty)
+    }
+
+    @Test
+    fun cueTrackLoadsOnlyItsSliceOfTheSharedSidecar() {
+        val dir = File(System.getProperty("java.io.tmpdir"), "surco-cue-lrc-test-${System.nanoTime()}")
+        assertTrue(dir.mkdirs())
+        try {
+            val audio = File(dir, "Concierto.wav").apply { writeBytes(ByteArray(16)) }
+            File(dir, "Concierto.lrc").writeText(
+                "[00:01.00]Intro\n[00:11.00]Segunda parte\n[00:21.00]Final\n",
+                Charsets.UTF_8,
+            )
+            fun cueTrack(id: String, start: Long, end: Long) = Track(
+                id = id,
+                path = audio.absolutePath,
+                title = id,
+                format = "WAV",
+                clipStartMs = start,
+                clipEndMs = end,
+                cueSheet = File(dir, "Concierto.cue").absolutePath,
+            )
+
+            val first = cueTrack("Pista 1", 0L, 10_000L)
+            val second = cueTrack("Pista 2", 10_000L, 20_000L)
+            val third = cueTrack("Pista 3", 30_000L, 40_000L)
+
+            assertTrue(LyricsLoader.hasAnyLyrics(first))
+            assertEquals("Intro", LyricsLoader.load(first).lines.single().text)
+            assertEquals(1000L, LyricsLoader.load(first).lines.single().timeMs)
+
+            assertTrue(LyricsLoader.hasAnyLyrics(second))
+            val loadedSecond = LyricsLoader.load(second)
+            assertEquals("Segunda parte", loadedSecond.lines.single().text)
+            assertEquals(1000L, loadedSecond.lines.single().timeMs)
+
+            // La tercera pista no tiene líneas en su ventana aunque el .lrc exista.
+            assertFalse(LyricsLoader.hasAnyLyrics(third))
+            assertTrue(LyricsLoader.load(third).isEmpty)
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
+
+    @Test
     fun lyricsLoaderPrefersSidecarAndFallsBackToEmbedded() {
         val dir = File(System.getProperty("java.io.tmpdir"), "surco-lrc-test-${System.nanoTime()}")
         assertTrue(dir.mkdirs())

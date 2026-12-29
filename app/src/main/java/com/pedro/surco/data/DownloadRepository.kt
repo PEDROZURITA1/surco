@@ -7,6 +7,7 @@ import android.os.Environment
 import android.os.SystemClock
 import android.util.Log
 import com.google.gson.Gson
+import com.pedro.surco.BuildConfig
 import com.pedro.surco.download.DownloadService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -25,7 +26,7 @@ import java.net.ConnectException
 import java.net.HttpURLConnection
 import java.net.SocketTimeoutException
 import java.net.URL
-import java.net.URLDecoder
+import java.net.URLEncoder
 import java.net.UnknownHostException
 import java.util.Locale
 import javax.net.ssl.SSLException
@@ -40,6 +41,8 @@ data class DownloadEntry(
     val reason: Int,
     val uri: String,
     val errorMessage: String? = null,
+    /** Entrada que representa una lista M3U remota y no un archivo de audio. */
+    val playlist: Boolean = false,
 )
 
 sealed interface DownloadStartResult {
@@ -93,9 +96,7 @@ class DownloadRepository(context: Context) {
         if (text.isEmpty()) {
             return DownloadStartResult.Error("Pega un enlace de audio o el contenido de una lista M3U.")
         }
-        val isM3uContent = text.startsWith("#EXTM3U", ignoreCase = true) ||
-            text.lineSequence().any { it.trim().startsWith("#EXTINF", ignoreCase = true) }
-        if (isM3uContent) {
+        if (looksLikePlaylistText(text)) {
             val entries = M3u.parse(M3u.reflowFlattened(text), baseDir = null)
             val count = enqueueM3uEntries(entries, baseUrl = null)
             return if (count > 0) {
@@ -114,38 +115,96 @@ class DownloadRepository(context: Context) {
         return enqueueAudioUrl(text)
     }
 
+    /**
+     * Texto con cabecera o marcas M3U, o varias líneas que solo contienen enlaces http(s)
+     * (una lista pegada sin #EXTM3U). Un único enlace no se considera lista.
+     */
+    private fun looksLikePlaylistText(text: String): Boolean {
+        if (text.startsWith("#EXTM3U", ignoreCase = true)) return true
+        val lines = text.lines().map { it.trim() }.filter { it.isNotEmpty() }
+        if (lines.isEmpty()) return false
+        if (lines.any { it.startsWith("#EXTINF", ignoreCase = true) }) return true
+        if (lines.size < 2) return false
+        var urls = 0
+        for (line in lines) {
+            when {
+                line.startsWith("#") -> Unit
+                line.startsWith("http://", ignoreCase = true) || line.startsWith("https://", ignoreCase = true) -> urls++
+                else -> return false
+            }
+        }
+        return urls > 0
+    }
+
     private fun enqueuePlaylist(rawUrl: String): DownloadStartResult {
         val url = rawUrl.trim()
         scope.launch {
-            val outcome = runCatching {
-                val connection = openFollowingRedirects(url, null)
-                try {
-                    val code = connection.responseCode
-                    if (code !in 200..299) throw DownloadFailure("respuesta HTTP $code")
-                    val text = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-                        val builder = StringBuilder()
-                        val buffer = CharArray(4096)
-                        while (true) {
-                            val read = reader.read(buffer)
-                            if (read < 0) break
-                            builder.append(buffer, 0, read)
-                            if (builder.length > MAX_M3U_CHARS) throw DownloadFailure("la lista M3U es demasiado grande")
-                        }
-                        builder.toString()
-                    }
-                    val entries = M3u.parse(text, baseDir = null)
-                    val count = enqueueM3uEntries(entries, baseUrl = url)
-                    if (count == 0) throw DownloadFailure("no se encontraron pistas de audio en la lista")
-                    count
-                } finally {
-                    runCatching { connection.disconnect() }
-                }
-            }
+            val outcome = runCatching { readAndEnqueuePlaylist(url) }
             outcome.onFailure { error ->
-                addSyntheticFailed(url, "Lista M3U: ${friendlyError(error)}")
+                addSyntheticFailed(url, friendlyError(error))
             }
         }
         return DownloadStartResult.Started(0L, "Leyendo la lista M3U…")
+    }
+
+    /**
+     * Descarga una lista M3U remota, resuelve sus rutas relativas contra la URL final (después
+     * de redirecciones) y añade las pistas de audio a la cola. Devuelve cuántas añadió.
+     */
+    private suspend fun readAndEnqueuePlaylist(url: String): Int {
+        val opened = openFollowingRedirects(url, null)
+        val connection = opened.connection
+        val text = try {
+            val code = connection.responseCode
+            if (code !in 200..299) throw DownloadFailure("respuesta HTTP $code")
+            connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
+                val builder = StringBuilder()
+                val buffer = CharArray(4096)
+                while (true) {
+                    kotlin.coroutines.coroutineContext.ensureActive()
+                    val read = reader.read(buffer)
+                    if (read < 0) break
+                    builder.append(buffer, 0, read)
+                    if (builder.length > MAX_M3U_CHARS) throw DownloadFailure("la lista M3U es demasiado grande")
+                }
+                builder.toString()
+            }
+        } finally {
+            runCatching { connection.disconnect() }
+        }
+        val entries = M3u.parse(M3u.reflowFlattened(text), baseDir = null)
+        val count = enqueueM3uEntries(entries, baseUrl = opened.url)
+        if (count == 0) throw DownloadFailure("no se encontraron pistas de audio en la lista")
+        return count
+    }
+
+    /** Reintenta una entrada de lista M3U fallida: vuelve a leer la lista y encola sus pistas. */
+    private suspend fun runPlaylistRetry(id: Long, url: String) {
+        try {
+            synchronized(lock) {
+                replaceEntryLocked(id) { it.copy(status = STATUS_RUNNING, errorMessage = null) }
+            }
+            val count = readAndEnqueuePlaylist(url)
+            kotlin.coroutines.coroutineContext.ensureActive()
+            synchronized(lock) {
+                // Si la pausaron mientras se leía, la entrada se conserva para reanudarla.
+                val stillRunning = _entries.value.any { it.id == id && it.status == STATUS_RUNNING }
+                if (stillRunning) {
+                    val remaining = _entries.value.filterNot { it.id == id }
+                    _entries.value = remaining
+                    persistLocked(remaining)
+                }
+            }
+            Log.i(TAG, "Lista M3U releída: $count pistas añadidas")
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "No se pudo leer la lista M3U ($url): ${e.message}")
+            updateEntry(id) { it.copy(status = STATUS_FAILED, errorMessage = friendlyError(e)) }
+        } finally {
+            synchronized(lock) { jobs.remove(id) }
+            pump()
+        }
     }
 
     private fun enqueueM3uEntries(entries: List<M3uEntry>, baseUrl: String?): Int {
@@ -156,7 +215,7 @@ class DownloadRepository(context: Context) {
                 when {
                     raw.isEmpty() -> null
                     raw.startsWith("http://", ignoreCase = true) || raw.startsWith("https://", ignoreCase = true) -> raw
-                    !baseUrl.isNullOrBlank() -> URL(URL(baseUrl), raw).toString()
+                    !baseUrl.isNullOrBlank() -> URL(URL(baseUrl), encodeRelativePath(raw)).toString()
                     else -> null
                 }
             }.getOrNull() ?: continue
@@ -171,13 +230,22 @@ class DownloadRepository(context: Context) {
     private fun isAudioUrl(url: String): Boolean = runCatching {
         val uri = Uri.parse(url)
         val scheme = uri.scheme?.lowercase(Locale.ROOT)
-        val extension = uri.lastPathSegment
-            ?.let { runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it) }
+        val extension = urlFileName(uri)
             ?.substringAfterLast('.', "")
             ?.lowercase(Locale.ROOT)
             .orEmpty()
         (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank() && extension in LibraryScanner.supportedExtensions
     }.getOrDefault(false)
+
+    /**
+     * Nombre del archivo a partir de la ruta codificada: decodifica solo los %XX válidos, sin
+     * tocar el signo + ni convertir un % suelto en un carácter de reemplazo.
+     */
+    private fun urlFileName(uri: Uri): String? =
+        uri.encodedPath
+            ?.substringAfterLast('/')
+            ?.takeIf { it.isNotBlank() }
+            ?.let { decodePathSegment(it).takeIf { name -> name.isNotBlank() } }
 
     private fun enqueueAudioUrl(rawUrl: String): DownloadStartResult {
         val url = rawUrl.trim()
@@ -188,20 +256,16 @@ class DownloadRepository(context: Context) {
             return DownloadStartResult.Error("Escribe un enlace completo que empiece por http:// o https://")
         }
 
-        val rawName = uri.lastPathSegment?.let {
-            runCatching { URLDecoder.decode(it, "UTF-8") }.getOrDefault(it)
-        }?.takeIf { it.isNotBlank() } ?: "audio.flac"
-
+        val rawName = urlFileName(uri) ?: "audio.flac"
         val extension = rawName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         if (extension !in LibraryScanner.supportedExtensions) {
             return DownloadStartResult.Error("El enlace debe apuntar a un archivo de audio (.flac, .mp3, .m4a, .ogg, .opus, .wav o .aiff).")
         }
 
-        var cleanName = rawName.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_").trim().trim('.')
-        if (cleanName.isBlank()) cleanName = "audio.$extension"
+        var cleanName = sanitizeFileName(rawName, extension)
         if (cleanName.length > 110) {
-            val base = cleanName.substringBeforeLast('.').take(100)
-            cleanName = "$base.$extension"
+            val base = cleanName.substringBeforeLast('.').take(100).trim().trimEnd('.', ' ', '_')
+            cleanName = "${base.ifBlank { "audio" }}.$extension"
         }
 
         val id: Long
@@ -234,9 +298,7 @@ class DownloadRepository(context: Context) {
         synchronized(lock) {
             val id = maxOf(lastId + 1, System.currentTimeMillis())
             lastId = id
-            val name = runCatching {
-                Uri.parse(url).lastPathSegment?.let { URLDecoder.decode(it, "UTF-8") }
-            }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Lista M3U"
+            val name = runCatching { urlFileName(Uri.parse(url)) }.getOrNull()?.takeIf { it.isNotBlank() } ?: "Lista M3U"
             val entry = DownloadEntry(
                 id = id,
                 title = name,
@@ -247,6 +309,7 @@ class DownloadRepository(context: Context) {
                 reason = 0,
                 uri = url,
                 errorMessage = message,
+                playlist = true,
             )
             val updated = listOf(entry) + _entries.value
             _entries.value = updated
@@ -335,7 +398,13 @@ class DownloadRepository(context: Context) {
             val pending = _entries.value.filter { it.status == STATUS_PENDING && it.id !in jobs }.sortedBy { it.id }
             for (entry in pending) {
                 if (active >= MAX_CONCURRENT) break
-                val job = scope.launch { runDownload(entry.id, entry.uri, entry.title) }
+                val job = scope.launch {
+                    if (entry.playlist) {
+                        runPlaylistRetry(entry.id, entry.uri)
+                    } else {
+                        runDownload(entry.id, entry.uri, entry.title)
+                    }
+                }
                 jobs[entry.id] = job
                 active++
                 started = true
@@ -355,7 +424,7 @@ class DownloadRepository(context: Context) {
 
             var existing = if (temp.isFile) temp.length() else 0L
             if (existing > 0L) {
-                connection = openFollowingRedirects(url, existing)
+                connection = openFollowingRedirects(url, existing).connection
                 val resumeCode = connection.responseCode
                 val contentRange = connection.getHeaderField("Content-Range")
                 val validResume = resumeCode == HttpURLConnection.HTTP_PARTIAL &&
@@ -368,7 +437,7 @@ class DownloadRepository(context: Context) {
                 }
             }
             if (connection == null) {
-                connection = openFollowingRedirects(url, null)
+                connection = openFollowingRedirects(url, null).connection
             }
             val code = connection.responseCode
             if (code !in 200..299) throw DownloadFailure("respuesta HTTP $code")
@@ -453,7 +522,9 @@ class DownloadRepository(context: Context) {
         }
     }
 
-    private fun openFollowingRedirects(rawUrl: String, rangeFrom: Long?): HttpURLConnection {
+    private class OpenedConnection(val connection: HttpURLConnection, val url: String)
+
+    private fun openFollowingRedirects(rawUrl: String, rangeFrom: Long?): OpenedConnection {
         var current = URL(rawUrl)
         var redirects = 0
         while (true) {
@@ -464,7 +535,7 @@ class DownloadRepository(context: Context) {
             connection.readTimeout = 30_000
             connection.requestMethod = "GET"
             connection.setRequestProperty("Accept-Encoding", "identity")
-            connection.setRequestProperty("User-Agent", "Surco/1.1 (Android)")
+            connection.setRequestProperty("User-Agent", "Surco/${BuildConfig.VERSION_NAME} (Android)")
             if (rangeFrom != null && rangeFrom > 0L) {
                 connection.setRequestProperty("Range", "bytes=$rangeFrom-")
             }
@@ -478,7 +549,7 @@ class DownloadRepository(context: Context) {
                 current = URL(current, location)
                 continue
             }
-            return connection
+            return OpenedConnection(connection, current.toString())
         }
     }
 
@@ -610,6 +681,76 @@ class DownloadRepository(context: Context) {
         private const val MAX_CONCURRENT = 2
         private const val MAX_M3U_CHARS = 512_000
 
+        /**
+         * Limpia el nombre del archivo conservando siempre la extensión de audio. Nombres como
+         * ".flac", "flac" o "..flac" sin base pasan a "audio.flac".
+         */
+        internal fun sanitizeFileName(rawName: String, extension: String): String {
+            val replaced = rawName.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_").trim()
+            val base = replaced.substringBeforeLast('.', "").trim().trim('.').trim().trimEnd('.').trim()
+            if (base.isBlank()) return "audio.$extension"
+            val reserved = setOf("CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9")
+            val safeBase = if (base.uppercase(Locale.ROOT) in reserved) "_$base" else base
+            return "$safeBase.$extension"
+        }
+
+        /** Decodifica los %XX válidos de un segmento de ruta y deja intactos los % sueltos. */
+        internal fun decodePathSegment(raw: String): String {
+            if ('%' !in raw) return raw
+            val out = StringBuilder(raw.length)
+            val pending = java.io.ByteArrayOutputStream()
+            fun flush() {
+                if (pending.size() > 0) {
+                    out.append(String(pending.toByteArray(), Charsets.UTF_8))
+                    pending.reset()
+                }
+            }
+            var i = 0
+            while (i < raw.length) {
+                if (raw[i] == '%' && i + 2 < raw.length) {
+                    val hi = hexValue(raw[i + 1])
+                    val lo = hexValue(raw[i + 2])
+                    if (hi >= 0 && lo >= 0) {
+                        pending.write((hi shl 4) or lo)
+                        i += 3
+                        continue
+                    }
+                }
+                flush()
+                out.append(raw[i])
+                i++
+            }
+            flush()
+            return out.toString()
+        }
+
+        private fun hexValue(c: Char): Int = when (c) {
+            in '0'..'9' -> c - '0'
+            in 'a'..'f' -> c - 'a' + 10
+            in 'A'..'F' -> c - 'A' + 10
+            else -> -1
+        }
+
+        /** Codifica espacios y caracteres no ASCII de una ruta relativa sin tocar los %XX ya presentes. */
+        internal fun encodeRelativePath(raw: String): String {
+            val out = StringBuilder(raw.length + 16)
+            var i = 0
+            while (i < raw.length) {
+                val cp = raw.codePointAt(i)
+                val count = Character.charCount(cp)
+                when {
+                    cp == ' '.code -> out.append("%20")
+                    cp > 127 -> {
+                        val chunk = raw.substring(i, i + count)
+                        out.append(URLEncoder.encode(chunk, "UTF-8").replace("+", "%20"))
+                    }
+                    else -> out.append(raw, i, i + count)
+                }
+                i += count
+            }
+            return out.toString()
+        }
+
         const val STATUS_PENDING = 1
         const val STATUS_RUNNING = 2
         const val STATUS_PAUSED = 4
@@ -622,15 +763,20 @@ class DownloadRepository(context: Context) {
 
         fun statusLabel(entry: DownloadEntry): String = when (entry.status) {
             STATUS_PENDING -> "En cola"
-            STATUS_RUNNING -> if (entry.totalBytes > 0L) {
+            STATUS_RUNNING -> if (entry.playlist) {
+                "Leyendo la lista M3U…"
+            } else if (entry.totalBytes > 0L) {
                 val percent = ((entry.downloadedBytes * 100) / entry.totalBytes).coerceIn(0, 100)
                 "Descargando $percent %"
             } else {
                 "Descargando…"
             }
-            STATUS_PAUSED -> "En pausa"
+            STATUS_PAUSED -> if (entry.playlist) "En pausa antes de leer la lista" else "En pausa"
             STATUS_SUCCESSFUL -> "Completado"
-            STATUS_FAILED -> entry.errorMessage?.let { "No se pudo descargar ($it)" } ?: "No se pudo descargar"
+            STATUS_FAILED -> {
+                val prefix = if (entry.playlist) "No se pudo leer la lista" else "No se pudo descargar"
+                entry.errorMessage?.let { "$prefix ($it)" } ?: "$prefix"
+            }
             else -> "Estado desconocido"
         }
 

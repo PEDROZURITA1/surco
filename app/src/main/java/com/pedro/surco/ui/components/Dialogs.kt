@@ -210,7 +210,9 @@ fun TrackMenuSheet(
                 onClick = onToggleFavorite,
                 tint = if (isFavorite) CopperBright else Copper,
             )
-            SheetAction(Icons.Rounded.Lyrics, "Editar letra (LRC)", onEditLyrics)
+            if (!track.isCueTrack) {
+                SheetAction(Icons.Rounded.Lyrics, "Editar letra (LRC)", onEditLyrics)
+            }
             if (track.canEditTags) {
                 SheetAction(Icons.Rounded.Edit, "Editar etiquetas", onEditTags)
             }

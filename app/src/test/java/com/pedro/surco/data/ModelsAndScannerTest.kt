@@ -37,6 +37,30 @@ class ModelsAndScannerTest {
     }
 
     @Test
+    fun downloadHelpersSanitizeNamesAndEncodeRelativePaths() {
+        assertEquals("audio.flac", DownloadRepository.sanitizeFileName(".flac", "flac"))
+        assertEquals("audio.flac", DownloadRepository.sanitizeFileName("...flac", "flac"))
+        assertEquals("audio.mp3", DownloadRepository.sanitizeFileName("   ", "mp3"))
+        assertEquals("_CON.flac", DownloadRepository.sanitizeFileName("CON.flac", "flac"))
+        assertEquals("a_b.flac", DownloadRepository.sanitizeFileName("a:b.flac", "flac"))
+        assertEquals("a+b.flac", DownloadRepository.sanitizeFileName("a+b.flac", "flac"))
+        assertEquals("mi archivo.flac", DownloadRepository.sanitizeFileName("mi archivo.flac", "flac"))
+        assertEquals("tema (1).flac", DownloadRepository.sanitizeFileName("tema (1).flac", "flac"))
+
+        assertEquals("sub/mi%20archivo.flac", DownloadRepository.encodeRelativePath("sub/mi archivo.flac"))
+        assertEquals("sub/Canci%C3%B3n.flac", DownloadRepository.encodeRelativePath("sub/Canción.flac"))
+        assertEquals("sub/ya%20codificado.flac", DownloadRepository.encodeRelativePath("sub/ya%20codificado.flac"))
+        assertEquals("uno+dos.flac", DownloadRepository.encodeRelativePath("uno+dos.flac"))
+
+        assertEquals("mi archivo.flac", DownloadRepository.decodePathSegment("mi%20archivo.flac"))
+        assertEquals("Canción ñ.flac", DownloadRepository.decodePathSegment("Canci%C3%B3n%20%C3%B1.flac"))
+        assertEquals("mas+nombre.flac", DownloadRepository.decodePathSegment("mas+nombre.flac"))
+        assertEquals("cien%nombre.flac", DownloadRepository.decodePathSegment("cien%nombre.flac"))
+        assertEquals("100%.flac", DownloadRepository.decodePathSegment("100%.flac"))
+        assertEquals("tema%2", DownloadRepository.decodePathSegment("tema%2"))
+    }
+
+    @Test
     fun scannerParsesTrackNumbersAndYears() {
         assertEquals(3 to 12, LibraryScanner.parseNumberPair("3/12"))
         assertEquals(7 to null, LibraryScanner.parseNumberPair("07"))

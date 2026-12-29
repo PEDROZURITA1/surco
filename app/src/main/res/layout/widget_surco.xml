@@ -24,6 +24,7 @@
         android:layout_height="wrap_content"
         android:layout_marginStart="14dp"
         android:layout_weight="1"
+        android:baselineAligned="false"
         android:orientation="vertical">
 
         <TextView
@@ -36,7 +37,7 @@
             android:text="@string/app_name"
             android:textAllCaps="true"
             android:textColor="#FFE8A15D"
-            android:textSize="9sp" />
+            android:textSize="11sp" />
 
         <TextView
             android:id="@+id/widget_title"
@@ -92,13 +93,14 @@
                 android:maxLines="1"
                 android:text=""
                 android:textColor="#FF918D87"
-                android:textSize="10sp" />
+                android:textSize="11sp" />
         </LinearLayout>
 
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="2dp"
+            android:baselineAligned="false"
             android:gravity="center_vertical"
             android:orientation="horizontal">
 

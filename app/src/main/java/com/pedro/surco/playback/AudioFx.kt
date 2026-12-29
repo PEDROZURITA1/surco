@@ -101,11 +101,13 @@ object ReplayGainCalculator {
             trackPeak != null -> trackPeak
             else -> albumPeak
         }
-        val base = (tagGain ?: settings.fallbackDb).coerceIn(-30f, 30f)
-        val requested = base + settings.preampDb
+        val preamp = settings.preampDb.finiteClamped(RG_PREAMP_MIN_DB, RG_PREAMP_MAX_DB)
+        val fallback = settings.fallbackDb.finiteClamped(RG_FALLBACK_MIN_DB, RG_FALLBACK_MAX_DB)
+        val base = (tagGain?.takeIf { it.isFinite() } ?: fallback).coerceIn(-30f, 30f)
+        val requested = base + preamp
         var applied = requested
         var limited = false
-        if (settings.preventClipping && peak != null && peak > 0f) {
+        if (settings.preventClipping && peak != null && peak.isFinite() && peak > 0f) {
             val ceiling = (-20.0 * log10(peak.toDouble())).toFloat()
             if (applied > ceiling) {
                 applied = ceiling
@@ -116,7 +118,7 @@ object ReplayGainCalculator {
             trackId = track.id,
             source = source,
             tagGainDb = tagGain,
-            preampDb = settings.preampDb,
+            preampDb = preamp,
             requestedGainDb = requested,
             appliedGainDb = applied,
             peak = peak,
@@ -198,6 +200,7 @@ class AudioFxController(context: Context) {
 
     @Synchronized
     fun setPreamp(db: Float) {
+        if (!db.isFinite()) return
         val rounded = (db * 2f).roundToInt() / 2f
         val clean = rounded.coerceIn(RG_PREAMP_MIN_DB, RG_PREAMP_MAX_DB)
         if (snapshotRg.preampDb == clean) return
@@ -206,6 +209,7 @@ class AudioFxController(context: Context) {
 
     @Synchronized
     fun setFallback(db: Float) {
+        if (!db.isFinite()) return
         val rounded = (db * 2f).roundToInt() / 2f
         val clean = rounded.coerceIn(RG_FALLBACK_MIN_DB, RG_FALLBACK_MAX_DB)
         if (snapshotRg.fallbackDb == clean) return
@@ -246,6 +250,7 @@ class AudioFxController(context: Context) {
 
     @Synchronized
     fun setCrossfeedLevel(level: Float) {
+        if (!level.isFinite()) return
         val clean = (level.coerceIn(0f, 1f) * 20f).roundToInt() / 20f
         if (snapshotFx.crossfeedLevel == clean) return
         applyFx(snapshotFx.copy(crossfeedLevel = clean))
@@ -259,6 +264,7 @@ class AudioFxController(context: Context) {
 
     @Synchronized
     fun setBalance(balance: Float) {
+        if (!balance.isFinite()) return
         val clean = (balance.coerceIn(-1f, 1f) * 20f).roundToInt() / 20f
         if (snapshotFx.balance == clean) return
         applyFx(snapshotFx.copy(balance = clean))
@@ -283,17 +289,25 @@ class AudioFxController(context: Context) {
     @Synchronized
     fun importState(json: String): Boolean = runCatching {
         val backup = gson.fromJson(json, FxBackup::class.java) ?: return false
+        // Gson no llama al constructor: los bloques pueden faltar y los Float pueden ser NaN.
+        val rawRg: ReplayGainSettings? = backup.replayGain
+        val rawFx: FxSettings? = backup.fx
+        val mode: ReplayGainMode? = rawRg?.mode
+        val rawPreamp: Float? = rawRg?.preampDb
+        val rawFallback: Float? = rawRg?.fallbackDb
+        val rawLevel: Float? = rawFx?.crossfeedLevel
+        val rawBalance: Float? = rawFx?.balance
         val rg = ReplayGainSettings(
-            mode = backup.replayGain.mode,
-            preampDb = backup.replayGain.preampDb.coerceIn(RG_PREAMP_MIN_DB, RG_PREAMP_MAX_DB),
-            fallbackDb = backup.replayGain.fallbackDb.coerceIn(RG_FALLBACK_MIN_DB, RG_FALLBACK_MAX_DB),
-            preventClipping = backup.replayGain.preventClipping,
+            mode = mode ?: ReplayGainMode.OFF,
+            preampDb = (rawPreamp ?: 0f).finiteClamped(RG_PREAMP_MIN_DB, RG_PREAMP_MAX_DB),
+            fallbackDb = (rawFallback ?: 0f).finiteClamped(RG_FALLBACK_MIN_DB, RG_FALLBACK_MAX_DB),
+            preventClipping = rawRg?.preventClipping ?: true,
         )
         val fx = FxSettings(
-            crossfeed = backup.fx.crossfeed,
-            crossfeedLevel = backup.fx.crossfeedLevel.coerceIn(0f, 1f),
-            mono = backup.fx.mono,
-            balance = backup.fx.balance.coerceIn(-1f, 1f),
+            crossfeed = rawFx?.crossfeed ?: false,
+            crossfeedLevel = (rawLevel ?: 0.3f).finiteClamped(0f, 1f, 0.3f),
+            mono = rawFx?.mono ?: false,
+            balance = (rawBalance ?: 0f).finiteClamped(-1f, 1f),
             revision = snapshotFx.revision + 1,
         )
         snapshotRg = rg
@@ -320,17 +334,17 @@ class AudioFxController(context: Context) {
         }.getOrDefault(ReplayGainMode.OFF)
         return ReplayGainSettings(
             mode = mode,
-            preampDb = prefs.getFloat(KEY_RG_PREAMP, 0f).coerceIn(RG_PREAMP_MIN_DB, RG_PREAMP_MAX_DB),
-            fallbackDb = prefs.getFloat(KEY_RG_FALLBACK, 0f).coerceIn(RG_FALLBACK_MIN_DB, RG_FALLBACK_MAX_DB),
+            preampDb = prefs.getFloat(KEY_RG_PREAMP, 0f).finiteClamped(RG_PREAMP_MIN_DB, RG_PREAMP_MAX_DB),
+            fallbackDb = prefs.getFloat(KEY_RG_FALLBACK, 0f).finiteClamped(RG_FALLBACK_MIN_DB, RG_FALLBACK_MAX_DB),
             preventClipping = prefs.getBoolean(KEY_RG_PREVENT_CLIPPING, true),
         )
     }
 
     private fun loadFx(): FxSettings = FxSettings(
         crossfeed = prefs.getBoolean(KEY_CROSSFEED, false),
-        crossfeedLevel = prefs.getFloat(KEY_CROSSFEED_LEVEL, 0.3f).coerceIn(0f, 1f),
+        crossfeedLevel = prefs.getFloat(KEY_CROSSFEED_LEVEL, 0.3f).finiteClamped(0f, 1f, 0.3f),
         mono = prefs.getBoolean(KEY_MONO, false),
-        balance = prefs.getFloat(KEY_BALANCE, 0f).coerceIn(-1f, 1f),
+        balance = prefs.getFloat(KEY_BALANCE, 0f).finiteClamped(-1f, 1f),
         revision = 0L,
     )
 

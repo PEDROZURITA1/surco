@@ -134,4 +134,31 @@ class EqualizerCurveTest {
         assertEquals(0.9f, comma.filters.single().q, 1e-3f)
         assertTrue(AutoEqParser.parse("texto sin filtros").filters.isEmpty())
     }
+
+    @Test
+    fun autoEqParserCountsMalformedFiltersAsIgnored() {
+        val text = """
+            Filter 1: ON PK Fc abc Hz Gain 2.0 dB Q 1.0
+            Filter 2: ON PK Fc 1000 Hz Gain mucho dB Q 1.0
+            Filter 3: ON PK Fc 1000 Hz Gain 3.0 dB
+        """.trimIndent()
+        val result = AutoEqParser.parse(text)
+        assertEquals(1, result.filters.size)
+        assertEquals(2, result.ignoredFilters)
+        val only = result.filters.single()
+        assertEquals(3f, only.gainDb, 1e-4f)
+        assertEquals(0.707f, only.q, 1e-3f)
+    }
+
+    @Test
+    fun finiteClampedRejectsNaNInfinityAndClampsRange() {
+        assertEquals(5f, Float.NaN.finiteClamped(-1f, 10f, 5f), 0f)
+        assertEquals(5f, Float.POSITIVE_INFINITY.finiteClamped(-1f, 10f, 5f), 0f)
+        assertEquals(5f, Float.NEGATIVE_INFINITY.finiteClamped(-1f, 10f, 5f), 0f)
+        assertEquals(10f, 20f.finiteClamped(-1f, 10f), 0f)
+        assertEquals(-1f, (-20f).finiteClamped(-1f, 10f), 0f)
+        assertEquals(3.5f, 3.5f.finiteClamped(-1f, 10f), 0f)
+        // Fallback por defecto: 0.
+        assertEquals(0f, Float.NaN.finiteClamped(-12f, 12f), 0f)
+    }
 }

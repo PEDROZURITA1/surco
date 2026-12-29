@@ -1,6 +1,7 @@
 package com.pedro.surco.data
 
 import com.google.gson.GsonBuilder
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.io.OutputStream
 import java.util.Locale
@@ -47,12 +48,15 @@ object BackupManager {
         }
     }
 
+    /** Tope de tamaño del JSON descomprimido: evita que un ZIP malicioso agote la memoria. */
+    private const val MAX_JSON_BYTES = 8 * 1024 * 1024
+
     fun readZip(input: InputStream): BackupPayload? = runCatching {
         ZipInputStream(input).use { zip ->
             var entry = zip.nextEntry
             while (entry != null) {
                 if (!entry.isDirectory && entry.name == ENTRY_NAME) {
-                    val bytes = zip.readBytes()
+                    val bytes = readLimited(zip, MAX_JSON_BYTES) ?: return@use null
                     val payload = gson.fromJson(String(bytes, Charsets.UTF_8), BackupPayload::class.java)
                     return@use payload
                 }
@@ -61,6 +65,20 @@ object BackupManager {
             null
         }
     }.getOrNull()
+
+    private fun readLimited(input: InputStream, maxBytes: Int): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(8192)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read < 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
 
     fun buildPayload(
         appVersion: String,

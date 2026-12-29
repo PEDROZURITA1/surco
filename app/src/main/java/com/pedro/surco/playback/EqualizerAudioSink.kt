@@ -229,7 +229,9 @@ internal class AudioDspProcessor(
     val hasShaping: Boolean get() = eqShaping
 
     fun processFrame(input: DoubleArray, output: FloatArray) {
-        val anyWork = (eqEnabled && (eqShaping || abs(eqPreamp - 1.0) > 1e-6)) ||
+        // El limitador también cuenta como trabajo: con ReplayGain activo y ganancia 1.0 hay que
+        // aplicar el limitador suave en vez de recortar en seco a ±1.
+        val anyWork = limiter || (eqEnabled && (eqShaping || abs(eqPreamp - 1.0) > 1e-6)) ||
             rgTarget != 1.0 || rgCurrent != 1.0 || fxActive
         if (!anyWork) {
             for (c in 0 until channels) output[c] = input[c].coerceIn(-1.0, 1.0).toFloat()
