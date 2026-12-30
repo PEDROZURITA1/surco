@@ -2,30 +2,30 @@
 
 Reproductor de música local para Android pensado para FLAC de alta calidad (16 y 24 bits, hasta 192 kHz). Lee la música guardada en el teléfono o en una tarjeta SD. No hay cuentas, anuncios ni rastreo. La red se usa solo en dos casos que tú activas: descargar archivos de audio o listas M3U por URL, y enviar scrobbles a Last.fm o ListenBrainz si configuras alguno de esos servicios.
 
-La versión 1.2.0 es una revisión de la 1.1.0 centrada en corregir fallos detectados durante una prueba a fondo. Mantiene las funciones de la 1.1.0 (ecualizador paramétrico con AutoEQ, ReplayGain, efectos, velocidad y tono, editor LRC, calificaciones, listas inteligentes, mezclas, colas guardadas, hojas CUE, descargas, copia de seguridad, scrobbling, Android Auto y tres tamaños de widget) y refuerza el comportamiento en los casos límite: descargas de listas M3U, reanudación tras cerrar la app, letras en pistas CUE, archivos o ajustes con valores inválidos, copias de seguridad ajenas o corruptas y carpetas de música que dejan de estar disponibles.
+La versión 1.2.1 corrige la maquetación y la legibilidad de las tarjetas de «Mezclas para ti» en Inicio y Listas: ahora la portada va como miniatura separada del texto sobre fondo oscuro, con contraste uniforme, altura alineada entre tarjetas y degradado suave en el borde derecho cuando quedan mezclas por ver (`MixCarousel`). Mantiene intactas las funciones y correcciones de la 1.2.0.
 
 ## APK instalable
 
-Descarga directa: [surco-1.2.0.apk](https://github.com/PEDROZURITA1/surco/releases/latest/download/surco-1.2.0.apk) · [Release v1.2.0](https://github.com/PEDROZURITA1/surco/releases/tag/v1.2.0) · [Código fuente](https://github.com/PEDROZURITA1/surco)
+Descarga directa: [surco-1.2.1.apk](https://github.com/PEDROZURITA1/surco/releases/latest/download/surco-1.2.1.apk) · [Release v1.2.1](https://github.com/PEDROZURITA1/surco/releases/tag/v1.2.1) · [Código fuente](https://github.com/PEDROZURITA1/surco)
 
 | Dato | Valor |
 | --- | --- |
-| Archivo | [`dist/surco-1.2.0.apk`](dist/surco-1.2.0.apk) (adjunto también en la release v1.2.0) |
+| Archivo | [`dist/surco-1.2.1.apk`](dist/surco-1.2.1.apk) (adjunto también en la release v1.2.1) |
 | Paquete | `com.pedro.surco` |
-| Versión | 1.2.0 (versionCode 3) |
+| Versión | 1.2.1 (versionCode 4) |
 | Tamaño | 49 743 905 bytes (47,4 MB) |
 | Android | 10 o superior (API 29+); compilado con SDK 36 |
 | Firma | APK Signature Scheme v2, un firmante |
 | Certificado | `CN=Surco, OU=Personal, O=Pedro, C=MX` |
 | SHA-256 del certificado | `12c634b91bd9805f2a5f5be3d22d82cb7a49506045cdda996d78723464c128e6` |
-| SHA-256 del APK | `D2C04C0FF157D664A3044548020E999BEEC9BDD1E9063A19E0BE91D3E0EE2E19` |
-| MD5 del APK | `51BD00372A84178E7740C99CEBAF5E54` |
+| SHA-256 del APK | `7D06E6724BEB8874C973EC6DE056BB5C0082F8916928DB9ED001CDC168A12D38` |
+| MD5 del APK | `5586589E6BC89B9B2A4540339B1A99BE` |
 
-La compilación de depuración usa el paquete `com.pedro.surco.debug` y puede convivir con la release en el mismo dispositivo. La 1.2.0 está firmada con la misma clave que la 1.0.0 y la 1.1.0: se instala encima con `adb install -r` o abriendo el APK, y conserva biblioteca, ajustes y colecciones.
+La compilación de depuración usa el paquete `com.pedro.surco.debug` y puede convivir con la release en el mismo dispositivo. La 1.2.1 está firmada con la misma clave que la 1.0.0, la 1.1.0 y la 1.2.0: se instala encima con `adb install -r` o abriendo el APK, y conserva biblioteca, ajustes y colecciones.
 
 ## Instalación y primer arranque
 
-1. Descarga `surco-1.2.0.apk` con el enlace de arriba o desde la carpeta `dist/` del repositorio, cópialo al teléfono y ábrelo, o instálalo por cable con `adb install dist\surco-1.2.0.apk`. Si el sistema lo pide, permite instalar aplicaciones desconocidas para el explorador de archivos o el navegador que uses.
+1. Descarga `surco-1.2.1.apk` con el enlace de arriba o desde la carpeta `dist/` del repositorio, cópialo al teléfono y ábrelo, o instálalo por cable con `adb install dist\surco-1.2.1.apk`. Si el sistema lo pide, permite instalar aplicaciones desconocidas para el explorador de archivos o el navegador que uses.
 2. Al abrir Surco por primera vez aparece una presentación breve. En la pantalla de permisos pulsa «Conceder acceso a archivos»: se abre un ajuste del sistema con la opción «Permitir acceso a todos los archivos» (en algunos teléfonos aparece en inglés como *Allow access to manage all files*). Actívala y vuelve atrás.
 3. Pulsa «Empezar a escuchar». Surco recorre el almacenamiento, lee las etiquetas y muestra las pistas encontradas. Si hay tarjeta SD, también la revisa.
 4. Las notificaciones son opcionales. Si las permites, los controles de reproducción aparecen en la barra de estado y en la pantalla de bloqueo.
@@ -233,7 +233,7 @@ Salidas:
 
 - `app/build/outputs/apk/debug/app-debug.apk`
 - `app/build/outputs/apk/release/app-release.apk`
-- `dist/surco-1.2.0.apk` (copia firmada del release)
+- `dist/surco-1.2.1.apk` (copia firmada del release)
 
 La firma release se configura en `app/build.gradle.kts` a partir de `keystore.properties` y `keystore/surco-release.jks`. Los dos archivos están en `.gitignore`; para publicar el proyecto sin credenciales, sustitúyelos por los tuyos. La compilación muestra algunos avisos de `Locale(String, String)` deprecado en diálogos y pantallas; no afectan al APK. La revisión de lint no encuentra errores; sus 54 avisos se reparten entre 30 sugerencias de KTX, 10 atributos que solo aplican a versiones más recientes de Android, avisos de versiones nuevas de dependencias y Gradle, y cuatro avisos sueltos de espacio libre, parámetro `Modifier`, servicio exportado y SDK obsoleto en los mipmaps. Queda además una sugerencia para usar `mutableIntStateOf`.
 
@@ -361,7 +361,7 @@ app/src/main/java/com/pedro/surco/
     ├── SurcoRoot.kt          Estructura principal, barras, permisos y hojas globales
     ├── SurcoViewModel.kt     Navegación, biblioteca, escaneo, importación y exportación M3U
     ├── theme/                Paleta grafito y cobre, modo AMOLED, tipografías Manrope y Space Grotesk
-    ├── components/           MiniPlayer, barras, carátulas y diálogos
+    ├── components/           MiniPlayer, barras, carátulas, MixCarousel y diálogos
     └── screens/              Inicio, Biblioteca, Detalles (álbum, artista, carpeta, lista, lista inteligente y mezcla), Listas, Búsqueda, Carpeta de música, Ecualizador, Salida de audio, Descargas, Editor de etiquetas, Editor LRC, Lista inteligente, Estadísticas, Scrobbling, Copia de seguridad, Etiquetado por lotes, Ajustes y presentación
 ```
 

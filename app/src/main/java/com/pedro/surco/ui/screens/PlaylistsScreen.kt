@@ -3,7 +3,6 @@ package com.pedro.surco.ui.screens
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -46,14 +44,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.pedro.surco.data.FAVORITES_PLAYLIST_ID
 import com.pedro.surco.data.LibraryUiState
-import com.pedro.surco.data.Mix
 import com.pedro.surco.data.SavedQueue
 import com.pedro.surco.data.SmartContext
 import com.pedro.surco.data.SmartPlaylist
 import com.pedro.surco.data.SmartPlaylists
 import com.pedro.surco.data.formatTotalDuration
-import com.pedro.surco.ui.components.CoverArt
 import com.pedro.surco.ui.components.EmptyState
+import com.pedro.surco.ui.components.MixCarousel
 import com.pedro.surco.ui.components.Overline
 import com.pedro.surco.ui.components.SurcoChip
 import com.pedro.surco.ui.components.SurcoIconButton
@@ -176,18 +173,11 @@ fun PlaylistsScreen(
                 }
             }
             item(key = "mixes_row") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(mixes, key = { "mix-${it.id}" }) { mix ->
-                        MixTile(
-                            mix = mix,
-                            artPath = mix.trackIds.firstNotNullOfOrNull { id -> byId[id]?.let { library.artFor(it) } },
-                            onClick = { onOpenMix(mix.id) },
-                        )
-                    }
-                }
+                MixCarousel(
+                    mixes = mixes,
+                    artPathFor = { mix -> mix.trackIds.firstNotNullOfOrNull { id -> byId[id]?.let { library.artFor(it) } } },
+                    onOpenMix = { onOpenMix(it.id) },
+                )
             }
         }
 
@@ -365,47 +355,6 @@ fun PlaylistsScreen(
                     Text("Importar archivo M3U", style = MaterialTheme.typography.labelLarge, color = CopperBright)
                 }
             }
-        }
-    }
-}
-
-@Composable
-private fun MixTile(
-    mix: Mix,
-    artPath: String?,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .width(236.dp)
-            .height(118.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(Brush.linearGradient(listOf(Surface2, Surface1, Surface1)))
-            .border(1.dp, Outline.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick),
-    ) {
-        if (artPath != null) {
-            CoverArt(artPath, 118.dp, corner = 22.dp)
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(118.dp)
-                    .background(Copper.copy(alpha = 0.14f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Copper, modifier = Modifier.size(30.dp))
-            }
-        }
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 108.dp, end = 12.dp),
-        ) {
-            Text(mix.title, style = MaterialTheme.typography.titleMedium, color = TextPrimary, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            Spacer(Modifier.height(3.dp))
-            Text("${mix.trackIds.size} ${if (mix.trackIds.size == 1) "pista" else "pistas"}", style = MaterialTheme.typography.labelMedium, color = Copper)
-            Spacer(Modifier.height(2.dp))
-            Text(mix.subtitle, style = MaterialTheme.typography.bodySmall, color = TextSecondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

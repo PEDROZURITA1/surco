@@ -19,8 +19,8 @@ android {
         applicationId = "com.pedro.surco"
         minSdk = 29
         targetSdk = 36
-        versionCode = 3
-        versionName = "1.2.0"
+        versionCode = 4
+        versionName = "1.2.1"
         resourceConfigurations += listOf("es")
         vectorDrawables { useSupportLibrary = true }
     }

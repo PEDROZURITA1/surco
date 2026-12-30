@@ -26,7 +26,6 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Backup
 import androidx.compose.material.icons.rounded.BarChart
 import androidx.compose.material.icons.rounded.CloudUpload
@@ -67,6 +66,7 @@ import com.pedro.surco.ui.components.AlbumCard
 import com.pedro.surco.ui.components.CoverArt
 import com.pedro.surco.ui.components.EmptyState
 import com.pedro.surco.ui.components.HiResChip
+import com.pedro.surco.ui.components.MixCarousel
 import com.pedro.surco.ui.components.Overline
 import com.pedro.surco.ui.components.SectionHeader
 import com.pedro.surco.ui.components.artFor
@@ -295,15 +295,11 @@ fun HomeScreen(
                 )
             }
             item(key = "mixes_row") {
-                LazyRow(
-                    contentPadding = PaddingValues(horizontal = 20.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    items(mixes, key = { "mix-${it.id}" }) { mix ->
-                        val artPath = mix.trackIds.firstNotNullOfOrNull { id -> byId[id]?.let { library.artFor(it) } }
-                        MixCard(mix = mix, artPath = artPath, onClick = { onOpenMix(mix) })
-                    }
-                }
+                MixCarousel(
+                    mixes = mixes,
+                    artPathFor = { mix -> mix.trackIds.firstNotNullOfOrNull { id -> byId[id]?.let { library.artFor(it) } } },
+                    onOpenMix = { onOpenMix(it) },
+                )
             }
         }
 
@@ -418,66 +414,6 @@ fun HomeScreen(
 
         if (currentTrack != null && library.scanning) {
             item(key = "spacer_tail") { Spacer(Modifier.height(8.dp)) }
-        }
-    }
-}
-
-@Composable
-private fun MixCard(
-    mix: Mix,
-    artPath: String?,
-    onClick: () -> Unit,
-) {
-    Box(
-        modifier = Modifier
-            .width(232.dp)
-            .height(112.dp)
-            .clip(RoundedCornerShape(22.dp))
-            .background(Brush.linearGradient(listOf(Surface2, Surface1, Surface1)))
-            .border(1.dp, Outline.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
-            .clickable(onClick = onClick),
-    ) {
-        if (artPath != null) {
-            CoverArt(artPath, 112.dp, corner = 22.dp, modifier = Modifier.align(Alignment.CenterStart).padding(start = 0.dp))
-        } else {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .size(84.dp)
-                    .padding(start = 14.dp)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(Copper.copy(alpha = 0.16f)),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(Icons.Rounded.AutoAwesome, contentDescription = null, tint = Copper, modifier = Modifier.size(26.dp))
-            }
-        }
-        Column(
-            modifier = Modifier
-                .align(Alignment.CenterStart)
-                .padding(start = 102.dp, end = 12.dp),
-        ) {
-            Text(
-                text = mix.title,
-                style = MaterialTheme.typography.titleMedium,
-                color = TextPrimary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
-            Spacer(Modifier.height(3.dp))
-            Text(
-                text = "${mix.trackIds.size} ${if (mix.trackIds.size == 1) "pista" else "pistas"}",
-                style = MaterialTheme.typography.labelMedium,
-                color = Copper,
-            )
-            Spacer(Modifier.height(2.dp))
-            Text(
-                text = mix.subtitle,
-                style = MaterialTheme.typography.bodySmall,
-                color = TextSecondary,
-                maxLines = 2,
-                overflow = TextOverflow.Ellipsis,
-            )
         }
     }
 }
