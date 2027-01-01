@@ -52,6 +52,9 @@ android {
         // Las 55 incidencias actuales quedan en baseline; cualquier aviso nuevo rompe el build.
         baseline = file("lint-baseline.xml")
         warningsAsErrors = true
+        // El runner de CI trae plataformas más nuevas que el SDK 36 local y este aviso
+        // saltaría allí y no aquí; targetSdk se mantiene en 36 a propósito en esta versión.
+        disable += "OldTargetApi"
     }
 
     compileOptions {
