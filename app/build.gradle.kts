@@ -54,7 +54,9 @@ android {
         warningsAsErrors = true
         // El runner de CI trae plataformas más nuevas que el SDK 36 local y este aviso
         // saltaría allí y no aquí; targetSdk se mantiene en 36 a propósito en esta versión.
-        disable += "OldTargetApi"
+        // AndroidGradlePluginVersion va en el mismo saco: su entrada del baseline guardaba
+        // una ruta absoluta de la máquina local y no coincidía en el runner.
+        disable += listOf("OldTargetApi", "AndroidGradlePluginVersion")
     }
 
     compileOptions {
