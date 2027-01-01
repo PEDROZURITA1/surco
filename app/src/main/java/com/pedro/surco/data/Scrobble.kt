@@ -51,10 +51,104 @@ data class ScrobbleEntry(
     val timestampSec: Long = 0L,
 )
 
-private data class ScrobbleBackup(
-    val settings: ScrobbleSettings = ScrobbleSettings(),
-    val pending: List<ScrobbleEntry> = emptyList(),
+private data class ScrobbleBackupDto(
+    val settings: ScrobbleSettingsDto? = null,
+    val pending: List<ScrobbleEntry>? = null,
 )
+
+private data class ScrobbleSettingsDto(
+    val service: ScrobbleService? = null,
+    val lastFmUsername: String? = null,
+    val lastFmPassword: String? = null,
+    val lastFmApiKey: String? = null,
+    val lastFmApiSecret: String? = null,
+    val lastFmSessionKey: String? = null,
+    val listenBrainzToken: String? = null,
+)
+
+internal data class ScrobbleBackupPayload(
+    val settings: ScrobbleSettings,
+    val pending: List<ScrobbleEntry>,
+)
+
+/**
+ * Formato de copia del scrobbling. Nunca escribe credenciales en el ZIP: la contraseña de
+ * Last.fm no se persiste y las claves, sesión y token solo se aceptan al importar una copia
+ * antigua tras confirmarlo. Si la copia no trae credenciales, se conservan las locales que
+ * correspondan al mismo usuario de Last.fm.
+ */
+internal object ScrobbleBackupCodec {
+    private const val MAX_PENDING = 500
+    private const val MAX_USERNAME = 256
+    private const val MAX_SECRET = 2048
+    private const val MAX_TEXT = 1024
+
+    fun encode(settings: ScrobbleSettings, pending: List<ScrobbleEntry>): String {
+        val dto = ScrobbleSettingsDto(
+            service = settings.service,
+            lastFmUsername = settings.lastFmUsername.trim().take(MAX_USERNAME),
+            lastFmPassword = "",
+            lastFmApiKey = "",
+            lastFmApiSecret = "",
+            lastFmSessionKey = "",
+            listenBrainzToken = "",
+        )
+        return Gson().toJson(ScrobbleBackupDto(dto, pending.takeLast(MAX_PENDING)))
+    }
+
+    fun containsCredentials(json: String): Boolean {
+        val settings = parse(json)?.settings ?: return false
+        return listOf(
+            settings.lastFmPassword,
+            settings.lastFmApiKey,
+            settings.lastFmApiSecret,
+            settings.lastFmSessionKey,
+            settings.listenBrainzToken,
+        ).any { !it.isNullOrBlank() }
+    }
+
+    fun decode(json: String, includeCredentials: Boolean, current: ScrobbleSettings): ScrobbleBackupPayload? {
+        val backup = parse(json) ?: return null
+        val imported = backup.settings ?: return null
+        val service = imported.service ?: ScrobbleService.NONE
+        val username = imported.lastFmUsername.orEmpty().trim().take(MAX_USERNAME)
+        val settings = if (includeCredentials) {
+            ScrobbleSettings(
+                service = service,
+                lastFmUsername = username,
+                lastFmPassword = "",
+                lastFmApiKey = imported.lastFmApiKey.orEmpty().trim().take(MAX_SECRET),
+                lastFmApiSecret = imported.lastFmApiSecret.orEmpty().trim().take(MAX_SECRET),
+                lastFmSessionKey = imported.lastFmSessionKey.orEmpty().trim().take(MAX_SECRET),
+                listenBrainzToken = imported.listenBrainzToken.orEmpty().trim().take(MAX_SECRET),
+            )
+        } else {
+            val sameLastFmUser = username.equals(current.lastFmUsername.trim(), ignoreCase = true)
+            ScrobbleSettings(
+                service = service,
+                lastFmUsername = username,
+                lastFmPassword = "",
+                lastFmApiKey = if (sameLastFmUser) current.lastFmApiKey else "",
+                lastFmApiSecret = if (sameLastFmUser) current.lastFmApiSecret else "",
+                lastFmSessionKey = if (sameLastFmUser) current.lastFmSessionKey else "",
+                listenBrainzToken = current.listenBrainzToken,
+            )
+        }
+        val pending = backup.pending.orEmpty().filterNotNull().map { entry ->
+            ScrobbleEntry(
+                artist = entry.artist.orEmpty().take(MAX_TEXT),
+                track = entry.track.orEmpty().take(MAX_TEXT),
+                album = entry.album.orEmpty().take(MAX_TEXT),
+                durationSec = entry.durationSec.coerceAtLeast(0),
+                timestampSec = entry.timestampSec.coerceAtLeast(0L),
+            )
+        }.takeLast(MAX_PENDING)
+        return ScrobbleBackupPayload(settings, pending)
+    }
+
+    private fun parse(json: String): ScrobbleBackupDto? =
+        runCatching { Gson().fromJson(json, ScrobbleBackupDto::class.java) }.getOrNull()
+}
 
 /** Firma y parámetros de Last.fm; separados de la red para poder probarlos en JVM. */
 object LastFm {
@@ -118,6 +212,13 @@ class ScrobbleRepository(context: Context) {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val flushMutex = Mutex()
 
+    init {
+        // Migración: las versiones anteriores guardaban la contraseña de Last.fm en claro.
+        if (prefs.contains(KEY_LASTFM_PASSWORD)) {
+            prefs.edit().remove(KEY_LASTFM_PASSWORD).apply()
+        }
+    }
+
     private val _settings = MutableStateFlow(loadSettings())
     val settings: StateFlow<ScrobbleSettings> = _settings.asStateFlow()
 
@@ -128,18 +229,13 @@ class ScrobbleRepository(context: Context) {
     val status: StateFlow<String?> = _status.asStateFlow()
 
     fun update(transform: (ScrobbleSettings) -> ScrobbleSettings) {
-        val next = transform(_settings.value)
-        if (next == _settings.value) return
+        val before = _settings.value
+        val next = transform(before)
+        if (next == before) return
         _settings.value = next
-        prefs.edit()
-            .putString(KEY_SERVICE, next.service.name)
-            .putString(KEY_LASTFM_USER, next.lastFmUsername)
-            .putString(KEY_LASTFM_PASSWORD, next.lastFmPassword)
-            .putString(KEY_LASTFM_API_KEY, next.lastFmApiKey)
-            .putString(KEY_LASTFM_API_SECRET, next.lastFmApiSecret)
-            .putString(KEY_LASTFM_SESSION, next.lastFmSessionKey)
-            .putString(KEY_LISTENBRAINZ_TOKEN, next.listenBrainzToken)
-            .apply()
+        // La contraseña solo vive en memoria hasta obtener la clave de sesión.
+        if (next.copy(lastFmPassword = "") == before.copy(lastFmPassword = "")) return
+        persistSettings(next)
     }
 
     fun clearStatus() {
@@ -162,7 +258,7 @@ class ScrobbleRepository(context: Context) {
                 json.getAsJsonObject("session").get("key").asString
             }
             result.onSuccess { key ->
-                update { it.copy(lastFmSessionKey = key) }
+                update { it.copy(lastFmSessionKey = key, lastFmPassword = "") }
                 _status.value = "Sesión de Last.fm iniciada como ${_settings.value.lastFmUsername}."
             }.onFailure { error ->
                 _status.value = "Last.fm: ${error.message ?: "no se pudo iniciar sesión"}"
@@ -303,38 +399,43 @@ class ScrobbleRepository(context: Context) {
 
     private fun jsonString(value: String): String = gson.toJson(value)
 
-    fun exportState(): String = gson.toJson(ScrobbleBackup(_settings.value, _pending.value))
+    /** Exporta solo ajustes no secretos y la cola; nunca incluye credenciales. */
+    fun exportState(): String = ScrobbleBackupCodec.encode(_settings.value, _pending.value)
 
-    fun importState(json: String): Boolean = runCatching {
-        val backup = gson.fromJson(json, ScrobbleBackup::class.java) ?: return false
-        val s = backup.settings
-        val clean = ScrobbleSettings(
-            service = s.service,
-            lastFmUsername = s.lastFmUsername.orEmpty(),
-            lastFmPassword = s.lastFmPassword.orEmpty(),
-            lastFmApiKey = s.lastFmApiKey.orEmpty(),
-            lastFmApiSecret = s.lastFmApiSecret.orEmpty(),
-            lastFmSessionKey = s.lastFmSessionKey.orEmpty(),
-            listenBrainzToken = s.listenBrainzToken.orEmpty(),
-        )
+    /**
+     * Restaura ajustes y, si se pide, las credenciales de una copia antigua. La contraseña
+     * de Last.fm nunca se restaura ni se guarda. Sin credenciales en la copia se conservan
+     * las locales del mismo usuario de Last.fm y el token de ListenBrainz.
+     */
+    /** Fase de validación de la restauración: decodifica sin tocar los ajustes actuales. */
+    fun canImportState(json: String, includeCredentials: Boolean = false): Boolean =
+        ScrobbleBackupCodec.decode(json, includeCredentials, _settings.value) != null
+
+    fun importState(json: String, includeCredentials: Boolean = false): Boolean {
+        val backup = ScrobbleBackupCodec.decode(json, includeCredentials, _settings.value) ?: return false
+        val clean = backup.settings
         _settings.value = clean
+        persistSettings(clean)
+        return true
+    }
+
+    private fun persistSettings(s: ScrobbleSettings) {
         prefs.edit()
-            .putString(KEY_SERVICE, clean.service.name)
-            .putString(KEY_LASTFM_USER, clean.lastFmUsername)
-            .putString(KEY_LASTFM_PASSWORD, clean.lastFmPassword)
-            .putString(KEY_LASTFM_API_KEY, clean.lastFmApiKey)
-            .putString(KEY_LASTFM_API_SECRET, clean.lastFmApiSecret)
-            .putString(KEY_LASTFM_SESSION, clean.lastFmSessionKey)
-            .putString(KEY_LISTENBRAINZ_TOKEN, clean.listenBrainzToken)
+            .putString(KEY_SERVICE, s.service.name)
+            .putString(KEY_LASTFM_USER, s.lastFmUsername)
+            .remove(KEY_LASTFM_PASSWORD)
+            .putString(KEY_LASTFM_API_KEY, s.lastFmApiKey)
+            .putString(KEY_LASTFM_API_SECRET, s.lastFmApiSecret)
+            .putString(KEY_LASTFM_SESSION, s.lastFmSessionKey)
+            .putString(KEY_LISTENBRAINZ_TOKEN, s.listenBrainzToken)
             .apply()
-        true
-    }.getOrDefault(false)
+    }
 
     private fun loadSettings(): ScrobbleSettings = ScrobbleSettings(
         service = runCatching { ScrobbleService.valueOf(prefs.getString(KEY_SERVICE, ScrobbleService.NONE.name) ?: ScrobbleService.NONE.name) }
             .getOrDefault(ScrobbleService.NONE),
         lastFmUsername = prefs.getString(KEY_LASTFM_USER, "").orEmpty(),
-        lastFmPassword = prefs.getString(KEY_LASTFM_PASSWORD, "").orEmpty(),
+        lastFmPassword = "",
         lastFmApiKey = prefs.getString(KEY_LASTFM_API_KEY, "").orEmpty(),
         lastFmApiSecret = prefs.getString(KEY_LASTFM_API_SECRET, "").orEmpty(),
         lastFmSessionKey = prefs.getString(KEY_LASTFM_SESSION, "").orEmpty(),

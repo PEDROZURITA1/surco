@@ -31,12 +31,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.pedro.surco.data.BackupManager
 import com.pedro.surco.data.LibraryUiState
 import com.pedro.surco.ui.components.Overline
 import com.pedro.surco.ui.components.PillButton
@@ -51,6 +54,9 @@ import com.pedro.surco.ui.theme.Surface2
 import com.pedro.surco.ui.theme.TextMuted
 import com.pedro.surco.ui.theme.TextPrimary
 import com.pedro.surco.ui.theme.TextSecondary
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -60,16 +66,29 @@ fun BackupScreen(
     library: LibraryUiState,
     scrobblePending: Int,
     onExport: (Uri) -> Unit,
-    onImport: (Uri) -> Unit,
+    onImport: (Uri, Boolean) -> Unit,
     onBack: () -> Unit,
 ) {
     var pendingImport by remember { mutableStateOf<Uri?>(null) }
+    var pendingHasCredentials by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
 
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/zip")) { uri ->
         if (uri != null) onExport(uri)
     }
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null) pendingImport = uri
+        if (uri != null) {
+            scope.launch {
+                val hasCredentials = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.use { BackupManager.readZip(it) }
+                    }.getOrNull()?.let { BackupManager.containsScrobbleCredentials(it) } == true
+                }
+                pendingHasCredentials = hasCredentials
+                pendingImport = uri
+            }
+        }
     }
 
     Column(Modifier.fillMaxSize()) {
@@ -99,10 +118,10 @@ fun BackupScreen(
                 BackupLine("Ecualizador y perfiles por salida", "Sí")
                 BackupLine("ReplayGain, crossfeed y balance", "Sí")
                 BackupLine("Ajustes de la app", "Sí")
-                BackupLine("Scrobbling (credenciales y cola)", if (scrobblePending > 0) "Sí · $scrobblePending pendientes" else "Sí")
+                BackupLine("Scrobbling (ajustes y cola)", if (scrobblePending > 0) "Sí · $scrobblePending pendientes" else "Sí")
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "El archivo es un ZIP con un JSON legible. No se copian los FLAC ni las carátulas: solo referencias por nombre de archivo, carpeta, título y artista para volver a enlazar tus pistas al restaurar.",
+                    text = "El archivo es un ZIP con un JSON legible. No se copian los FLAC, las carátulas ni las credenciales de Last.fm o ListenBrainz: solo referencias por nombre de archivo, carpeta, título y artista para volver a enlazar tus pistas al restaurar.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
@@ -140,7 +159,7 @@ fun BackupScreen(
                 )
                 Spacer(Modifier.height(8.dp))
                 Text(
-                    text = "Guarda el ZIP en Descargas, en Drive o donde prefieras. Las credenciales de Last.fm y ListenBrainz viajan dentro del archivo, así que no lo compartas.",
+                    text = "Guarda el ZIP en Descargas, en Drive o donde prefieras. Las credenciales de Last.fm y ListenBrainz no se incluyen; si restauras una copia antigua que las traiga, la app te pedirá confirmación antes de aplicarlas.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextMuted,
                 )
@@ -165,7 +184,7 @@ fun BackupScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
-                    text = "La restauración se hace en segundo plano y no borra ningún archivo de audio. Si el archivo no es una copia válida de Surco, no se toca nada.",
+                    text = "La restauración se hace en segundo plano y no borra ningún archivo de audio. Si la copia no trae credenciales de scrobbling, se conservan las que ya tengas en este dispositivo para el mismo usuario.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )
@@ -175,29 +194,61 @@ fun BackupScreen(
     }
 
     pendingImport?.let { uri ->
-        AlertDialog(
-            onDismissRequest = { pendingImport = null },
-            containerColor = Surface1,
-            titleContentColor = TextPrimary,
-            textContentColor = TextSecondary,
-            shape = RoundedCornerShape(26.dp),
-            title = { Text("¿Restaurar esta copia?", style = MaterialTheme.typography.headlineSmall) },
-            text = {
-                Text(
-                    "Se reemplazarán tus listas, favoritos, ajustes, ecualizador y datos de scrobbling por los del archivo. Esta acción no se puede deshacer.",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    pendingImport = null
-                    onImport(uri)
-                }) { Text("Restaurar", color = Copper) }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingImport = null }) { Text("Cancelar", color = TextSecondary) }
-            },
-        )
+        if (pendingHasCredentials) {
+            AlertDialog(
+                onDismissRequest = { pendingImport = null },
+                containerColor = Surface1,
+                titleContentColor = TextPrimary,
+                textContentColor = TextSecondary,
+                shape = RoundedCornerShape(26.dp),
+                title = { Text("La copia incluye credenciales", style = MaterialTheme.typography.headlineSmall) },
+                text = {
+                    Text(
+                        "Esta copia antigua guarda claves, sesión o token de scrobbling. Si las restauras, se aplicarán en este dispositivo. La contraseña de Last.fm no se restaura ni se guarda. También puedes importar el resto de la copia sin credenciales.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    Row {
+                        TextButton(onClick = {
+                            pendingImport = null
+                            onImport(uri, false)
+                        }) { Text("Sin credenciales", color = TextSecondary) }
+                        TextButton(onClick = {
+                            pendingImport = null
+                            onImport(uri, true)
+                        }) { Text("Restaurar todo", color = Copper) }
+                    }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingImport = null }) { Text("Cancelar", color = TextSecondary) }
+                },
+            )
+        } else {
+            AlertDialog(
+                onDismissRequest = { pendingImport = null },
+                containerColor = Surface1,
+                titleContentColor = TextPrimary,
+                textContentColor = TextSecondary,
+                shape = RoundedCornerShape(26.dp),
+                title = { Text("¿Restaurar esta copia?", style = MaterialTheme.typography.headlineSmall) },
+                text = {
+                    Text(
+                        "Se reemplazarán tus listas, favoritos, ajustes, ecualizador y datos de scrobbling por los del archivo. Las credenciales locales se conservan si la copia no trae otras. Esta acción no se puede deshacer.",
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
+                },
+                confirmButton = {
+                    TextButton(onClick = {
+                        pendingImport = null
+                        onImport(uri, false)
+                    }) { Text("Restaurar", color = Copper) }
+                },
+                dismissButton = {
+                    TextButton(onClick = { pendingImport = null }) { Text("Cancelar", color = TextSecondary) }
+                },
+            )
+        }
     }
 }
 

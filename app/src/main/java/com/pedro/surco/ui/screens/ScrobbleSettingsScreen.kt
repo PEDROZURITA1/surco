@@ -99,7 +99,7 @@ fun ScrobbleSettingsScreen(
             Text(
                 text = when (settings.service) {
                     ScrobbleService.NONE -> "Desactivado: no se registra ni se envía ninguna reproducción."
-                    ScrobbleService.LASTFM -> "Last.fm usa su API web oficial con usuario, contraseña y claves de API. La contraseña solo se guarda en este dispositivo para obtener la clave de sesión."
+                    ScrobbleService.LASTFM -> "Last.fm usa su API web oficial con usuario, contraseña y claves de API. La contraseña se usa solo para iniciar sesión y no se guarda en el dispositivo."
                     ScrobbleService.LISTENBRAINZ -> "ListenBrainz usa un token personal. Puedes conseguirlo en listenbrainz.org/settings."
                 },
                 style = MaterialTheme.typography.bodySmall,
@@ -272,7 +272,7 @@ fun ScrobbleSettingsScreen(
                     .padding(horizontal = 16.dp, vertical = 12.dp),
             ) {
                 Text(
-                    text = "Además, en Ajustes › Reproducción puedes activar el broadcast local: Surco envía los avisos clásicos de Android (com.android.music.metachanged, playstatechanged, playbackcomplete y queuechanged) con artista, álbum, pista, duración y posición, para que apps externas como Scrobbledroid o Scrobbler los recojan. Esa opción funciona aunque el servicio de arriba esté desactivado.",
+                    text = "Además, en Ajustes › Reproducción puedes activar el broadcast local (desactivado por defecto): Surco envía los avisos clásicos de Android (com.android.music.metachanged, playstatechanged, playbackcomplete y queuechanged) con artista, álbum, pista, duración y posición, para que apps externas como Scrobbledroid o Scrobbler los recojan. Esa opción funciona aunque el servicio de arriba esté desactivado.",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary,
                 )

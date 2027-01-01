@@ -330,12 +330,15 @@ class EqualizerAudioSink(
     private var frameInput = DoubleArray(2)
     private var frameOutput = FloatArray(2)
 
-    override fun configure(inputFormat: Format, bufferSize: Int, outputChannels: IntArray?) {
+    // Media3 1.11 hizo final configure(Format, Int, IntArray?) en ForwardingAudioSink y
+    // delega en esta overload con AudioSinkConfig, que es la que hay que seguir sobrescribiendo.
+    override fun configure(config: AudioSink.AudioSinkConfig) {
         pending = null
         processor = null
         processing = false
         encoding = C.ENCODING_INVALID
 
+        val inputFormat = config.format
         val inEncoding = inputFormat.pcmEncoding
         val channels = inputFormat.channelCount
         val sampleRate = inputFormat.sampleRate
@@ -358,9 +361,15 @@ class EqualizerAudioSink(
             encoding = inEncoding
             bytesPerSample = bytes
             processing = true
-            super.configure(floatFormat, 0, outputChannels)
+            val floatConfig = AudioSink.AudioSinkConfig.Builder(floatFormat)
+                .setPreferredBufferSizeOverride(0)
+                .setOutputChannelMapping(config.outputChannelMapping)
+                .setTimeline(config.timeline)
+                .setMediaPeriodId(config.mediaPeriodId)
+                .build()
+            super.configure(floatConfig)
         } else {
-            super.configure(inputFormat, bufferSize, outputChannels)
+            super.configure(config)
         }
     }
 

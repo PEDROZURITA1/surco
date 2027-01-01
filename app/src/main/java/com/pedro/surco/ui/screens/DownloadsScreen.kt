@@ -199,6 +199,15 @@ fun DownloadsScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier.fillMaxWidth(),
                 )
+                // HTTP sin cifrar solo tiene sentido en tu red local: fuera de ella, aviso claro.
+                if (url.trim().startsWith("http://", ignoreCase = true) && !DownloadRepository.isLocalHttpUrl(url)) {
+                    Spacer(Modifier.height(8.dp))
+                    Text(
+                        text = "Este enlace usa HTTP sin cifrar en un servidor público: la descarga y la lista pueden ser interceptadas o modificadas en el camino. Si el servidor admite HTTPS, usa https://.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = Copper,
+                    )
+                }
                 Spacer(Modifier.height(12.dp))
                 PillButton(
                     text = "Descargar",

@@ -347,17 +347,8 @@ fun SurcoRoot(vm: SurcoViewModel = viewModel()) {
                                         onTrackClick = { tracks, index -> vm.play(tracks, index) },
                                         onTrackMore = { vm.openTrackMenu(it) },
                                         onOpenArtist = { vm.push(Screen.ArtistDetail(it)) },
-                                        onSetCover = { bytes ->
-                                            if (app.libraryRepository.setCustomCover(album.key, bytes)) {
-                                                vm.toast("Carátula del álbum actualizada")
-                                            } else {
-                                                vm.toast("No se pudo guardar la carátula")
-                                            }
-                                        },
-                                        onClearCover = {
-                                            app.libraryRepository.clearCustomCover(album.key)
-                                            vm.toast("Carátula personalizada quitada")
-                                        },
+                                        onSetCover = { bytes -> vm.setCustomCover(album.key, bytes) },
+                                        onClearCover = { vm.clearCustomCover(album.key) },
                                         onMessage = { vm.toast(it) },
                                     )
                                 } else {
@@ -547,7 +538,7 @@ fun SurcoRoot(vm: SurcoViewModel = viewModel()) {
                                 library = library,
                                 scrobblePending = scrobblePending.size,
                                 onExport = { vm.exportBackup(it) },
-                                onImport = { vm.importBackup(it) },
+                                onImport = { uri, includeCredentials -> vm.importBackup(uri, includeCredentials) },
                                 onBack = { vm.pop() },
                             )
 

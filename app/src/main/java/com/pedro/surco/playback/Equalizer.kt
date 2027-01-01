@@ -492,6 +492,15 @@ class EqualizerController(context: Context) {
         )
     }
 
+    /** Fase de validación de la restauración: parsea y saneea sin tocar el estado actual. */
+    @Synchronized
+    fun canImportState(json: String): Boolean = runCatching {
+        val backup = gson.fromJson(json, EqBackup::class.java) ?: return false
+        sanitize(backup.current)
+        backup.profiles?.values?.forEach { sanitize(it) }
+        true
+    }.getOrDefault(false)
+
     @Synchronized
     fun importState(json: String): Boolean {
         val backup = runCatching { gson.fromJson(json, EqBackup::class.java) }.getOrNull() ?: return false

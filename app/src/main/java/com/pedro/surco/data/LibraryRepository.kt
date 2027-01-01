@@ -8,8 +8,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import java.io.File
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 
 class LibraryRepository(context: Context) {
 
@@ -56,6 +61,12 @@ class LibraryRepository(context: Context) {
     private var customCoversView: Map<String, String> = emptyMap()
     private var lastScanMs: Long = 0L
     private var loaded = false
+
+    // Un solo hilo para todos los JSON: las escrituras quedan ordenadas y fuera del hilo
+    // llamante (que suele ser el principal al tocar favoritos, listas o calificaciones).
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "surco-library-persist").apply { isDaemon = true }
+    }
 
     @Synchronized
     fun loadIfNeeded() {
@@ -412,6 +423,10 @@ class LibraryRepository(context: Context) {
     // Carátulas personalizadas
     // ---------------------------------------------------------------------
 
+    /**
+     * Guarda la carátula personalizada. Decodifica y escribe el JPEG, así que debe llamarse
+     * fuera del hilo principal; la persistencia del mapa ya se difiere al ejecutor propio.
+     */
     @Synchronized
     fun setCustomCover(albumKey: String, bytes: ByteArray): Boolean {
         if (albumKey.isBlank() || bytes.isEmpty()) return false
@@ -425,11 +440,12 @@ class LibraryRepository(context: Context) {
 
     @Synchronized
     fun clearCustomCover(albumKey: String) {
-        if (customCovers.remove(albumKey) != null) {
-            syncCoversView()
-            persistCollectionsLocked()
-            rebuildStateLocked()
-        }
+        val removed = customCovers.remove(albumKey) ?: return
+        syncCoversView()
+        persistCollectionsLocked()
+        rebuildStateLocked()
+        // El archivo ya no se referencia: se borra fuera del hilo llamante.
+        persistExecutor.execute { runCatching { File(removed).delete() } }
     }
 
     @Synchronized
@@ -450,48 +466,82 @@ class LibraryRepository(context: Context) {
      * Sustituye las colecciones por las de [json]. Si [remap] no es null, los IDs de pista se
      * traducen con ese mapa y se descartan los que no tengan equivalente en la biblioteca actual.
      */
+    /**
+     * Primera fase de la restauración: parsea y prepara el candidato completo sin tocar el
+     * estado actual. Si algo falla aquí, la copia no se aplica en absoluto.
+     */
+    @Synchronized
+    fun canRestoreCollectionsJson(json: String, remap: Map<String, String>?): Boolean =
+        runCatching { buildRestoredCollectionsLocked(json, remap) != null }.getOrDefault(false)
+
     @Synchronized
     fun restoreCollectionsJson(json: String, remap: Map<String, String>?): Boolean = runCatching {
-        val data = gson.fromJson(json, CollectionsData::class.java) ?: return false
+        val restored = buildRestoredCollectionsLocked(json, remap) ?: return false
+        val droppedCovers = customCovers.values.toList()
+        readCollectionsLocked(restored)
+        persistCollectionsLocked()
+        rebuildStateLocked()
+        // Las carátulas personalizadas apuntan a archivos locales que no viajan en la copia.
+        if (droppedCovers.isNotEmpty()) {
+            persistExecutor.execute { droppedCovers.forEach { runCatching { File(it).delete() } } }
+        }
+        true
+    }.getOrDefault(false)
+
+    /**
+     * Construye las colecciones que deja la copia, ya remapeadas y acotadas, sin mutar nada.
+     * Los topes son generosos: solo frenan copias malformadas que el límite de 8 MB del ZIP
+     * dejaría pasar con listas absurdas.
+     */
+    private fun buildRestoredCollectionsLocked(json: String, remap: Map<String, String>?): CollectionsData? {
+        val data = gson.fromJson(json, CollectionsData::class.java) ?: return null
         fun mapId(id: String): String? = if (remap == null) id else remap[id]
         fun mapList(ids: List<String>?): List<String> = ids.orEmpty().mapNotNull { mapId(it) }
 
-        playlists.clear()
-        data.playlists.orEmpty().forEach { playlist ->
-            if (playlist.id.isNotBlank()) playlists.add(playlist.copy(trackIds = mapList(playlist.trackIds)))
+        val restoredPlaylists = data.playlists.orEmpty().take(MAX_RESTORED_PLAYLISTS)
+            .filter { it.id.isNotBlank() }
+            .map { it.copy(trackIds = mapList(it.trackIds).distinct().take(MAX_RESTORED_TRACKS_PER_LIST)) }
+        val restoredFavorites = mapList(data.favorites).distinct().take(MAX_RESTORED_TRACKS_PER_LIST)
+        val restoredRecent = mapList(data.recentIds).distinct().take(MAX_RECENT)
+        val restoredRatings = LinkedHashMap<String, Int>()
+        data.ratings.orEmpty().forEach { (key, value) ->
+            mapId(key)?.let { restoredRatings[it] = value.coerceIn(1, 5) }
         }
-        favorites.clear()
-        favorites.addAll(mapList(data.favorites).distinct())
-        recentIds.clear()
-        recentIds.addAll(mapList(data.recentIds).distinct())
-        ratings.clear()
-        data.ratings.orEmpty().forEach { (key, value) -> mapId(key)?.let { ratings[it] = value.coerceIn(1, 5) } }
-        playCounts.clear()
-        data.playCounts.orEmpty().forEach { (key, value) -> mapId(key)?.let { playCounts[it] = value.coerceAtLeast(0) } }
-        lastPlayedMs.clear()
-        data.lastPlayedMs.orEmpty().forEach { (key, value) -> mapId(key)?.let { lastPlayedMs[it] = value } }
+        val restoredCounts = LinkedHashMap<String, Int>()
+        data.playCounts.orEmpty().forEach { (key, value) ->
+            mapId(key)?.let { restoredCounts[it] = value.coerceAtLeast(0) }
+        }
+        val restoredPlayed = LinkedHashMap<String, Long>()
+        data.lastPlayedMs.orEmpty().forEach { (key, value) ->
+            mapId(key)?.let { restoredPlayed[it] = value }
+        }
         // La fecha de alta solo se conserva para pistas que ya existían en este dispositivo.
-        val preservedAdded = HashMap(dateAddedMs)
-        dateAddedMs.clear()
-        data.dateAddedMs.orEmpty().forEach { (key, value) -> mapId(key)?.let { dateAddedMs[it] = value } }
-        preservedAdded.forEach { (key, value) -> if (key !in dateAddedMs) dateAddedMs[key] = value }
-        history.clear()
-        data.history.orEmpty().forEach { entry -> mapId(entry.trackId)?.let { history.add(PlayHistoryEntry(it, entry.playedAtMs)) } }
-        trimHistoryLocked()
-        smartPlaylists.clear()
-        smartPlaylists.addAll(data.smartPlaylists.orEmpty().filter { it.id.isNotBlank() })
-        savedQueues.clear()
-        data.savedQueues.orEmpty().forEach { queue ->
-            if (queue.id.isNotBlank()) savedQueues.add(queue.copy(trackIds = mapList(queue.trackIds)))
-        }
-        // Las carátulas personalizadas apuntan a archivos locales que no viajan en la copia.
-        customCovers.clear()
-        syncCoversView()
-        ensureDateAddedLocked()
-        persistCollectionsLocked()
-        rebuildStateLocked()
-        true
-    }.getOrDefault(false)
+        val restoredAdded = LinkedHashMap<String, Long>()
+        data.dateAddedMs.orEmpty().forEach { (key, value) -> mapId(key)?.let { restoredAdded[it] = value } }
+        dateAddedMs.forEach { (key, value) -> if (key !in restoredAdded) restoredAdded[key] = value }
+        val restoredHistory = data.history.orEmpty()
+            .mapNotNull { entry -> mapId(entry.trackId)?.let { PlayHistoryEntry(it, entry.playedAtMs) } }
+            .take(MAX_HISTORY)
+        val restoredSmart = data.smartPlaylists.orEmpty().take(MAX_RESTORED_SMART)
+            .filter { it.id.isNotBlank() }
+        val restoredQueues = data.savedQueues.orEmpty().take(MAX_SAVED_QUEUES)
+            .filter { it.id.isNotBlank() }
+            .map { BackupManager.remapSavedQueue(it, remap) }
+        return CollectionsData(
+            playlists = restoredPlaylists,
+            favorites = restoredFavorites,
+            recentIds = restoredRecent,
+            lastScanMs = data.lastScanMs,
+            ratings = restoredRatings,
+            playCounts = restoredCounts,
+            lastPlayedMs = restoredPlayed,
+            dateAddedMs = restoredAdded,
+            history = restoredHistory,
+            smartPlaylists = restoredSmart,
+            savedQueues = restoredQueues,
+            customCovers = emptyMap(),
+        )
+    }
 
     private fun trimHistoryLocked() {
         while (history.size > MAX_HISTORY) history.removeAt(history.lastIndex)
@@ -517,22 +567,39 @@ class LibraryRepository(context: Context) {
     // ---------------------------------------------------------------------
 
     private fun persistTracksLocked() {
-        runCatching { writeAtomic(tracksFile, gson.toJson(tracks)) }
-            .onFailure { Log.w(TAG, "No se pudo guardar la biblioteca: ${it.message}") }
+        val json = gson.toJson(tracks)
+        persistExecutor.execute {
+            runCatching { writeAtomic(tracksFile, json) }
+                .onFailure { Log.w(TAG, "No se pudo guardar la biblioteca: ${it.message}") }
+        }
     }
 
     private fun persistCollectionsLocked() {
-        runCatching { writeAtomic(collectionsFile, gson.toJson(snapshotCollectionsLocked())) }
-            .onFailure { Log.w(TAG, "No se pudieron guardar las listas: ${it.message}") }
+        val json = gson.toJson(snapshotCollectionsLocked())
+        persistExecutor.execute {
+            runCatching { writeAtomic(collectionsFile, json) }
+                .onFailure { Log.w(TAG, "No se pudieron guardar las listas: ${it.message}") }
+        }
+    }
+
+    /** Espera a que el ejecutor de persistencia vacíe lo ya encolado. Para restauraciones y pruebas. */
+    fun flushPersistence() {
+        runCatching { persistExecutor.submit { }.get(10, TimeUnit.SECONDS) }
     }
 
     private fun writeAtomic(file: File, text: String) {
         file.parentFile?.mkdirs()
         val tmp = File(file.parentFile, "${file.name}.tmp")
-        tmp.writeText(text, Charsets.UTF_8)
-        if (file.exists()) file.delete()
-        if (!tmp.renameTo(file)) {
-            file.writeText(text, Charsets.UTF_8)
+        try {
+            tmp.writeText(text, Charsets.UTF_8)
+            // Renombrar encima del destino sin borrarlo antes: si el proceso muere a mitad,
+            // el archivo anterior sigue intacto en vez de perder la biblioteca entera.
+            try {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: AtomicMoveNotSupportedException) {
+                Files.move(tmp.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING)
+            }
+        } finally {
             tmp.delete()
         }
     }
@@ -662,5 +729,8 @@ class LibraryRepository(context: Context) {
         private const val MAX_RECENT = 24
         private const val MAX_HISTORY = 3000
         private const val MAX_SAVED_QUEUES = 40
+        private const val MAX_RESTORED_PLAYLISTS = 1000
+        private const val MAX_RESTORED_SMART = 200
+        private const val MAX_RESTORED_TRACKS_PER_LIST = 20_000
     }
 }

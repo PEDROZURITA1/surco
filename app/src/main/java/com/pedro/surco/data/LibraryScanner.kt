@@ -59,7 +59,8 @@ class LibraryScanner(
         val cueBindings = findCueSheets(files)
         val extracted = Collections.synchronizedMap(LinkedHashMap<String, Track>())
         val done = AtomicInteger(0)
-        val semaphore = Semaphore(4)
+        // Dos a la vez: cada FLAC conserva sus bloques de metadatos en RAM durante la extracción.
+        val semaphore = Semaphore(2)
 
         coroutineScope {
             files.map { file ->
@@ -225,6 +226,7 @@ class LibraryScanner(
     }
 
     private fun readCueText(cue: File): String? = runCatching {
+        if (cue.length() > MAX_CUE_BYTES) return@runCatching null
         val bytes = cue.readBytes()
         val decoder = Charsets.UTF_8.newDecoder()
             .onMalformedInput(java.nio.charset.CodingErrorAction.REPORT)
@@ -501,6 +503,7 @@ class LibraryScanner(
 
     companion object {
         private const val TAG = "SurcoScanner"
+        private const val MAX_CUE_BYTES = 2L * 1024 * 1024
 
         val supportedExtensions = setOf("flac", "mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "wave", "aif", "aiff", "mka", "webm")
 

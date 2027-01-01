@@ -20,8 +20,10 @@ object FlacFile {
     const val TYPE_CUESHEET = 5
     const val TYPE_PICTURE = 6
 
-    private const val MAX_METADATA_BLOCK_BYTES = 64 * 1024 * 1024
-    private const val MAX_TOTAL_METADATA_BYTES = 96 * 1024 * 1024
+    // Techos de memoria: el escáner procesa varios archivos a la vez y conserva cada bloque
+    // en RAM, así que una cabecera de decenas de MB por archivo multiplicaba el consumo.
+    private const val MAX_METADATA_BLOCK_BYTES = 32 * 1024 * 1024
+    private const val MAX_TOTAL_METADATA_BYTES = 48 * 1024 * 1024
 
     data class StreamInfo(
         val minBlockSize: Int,

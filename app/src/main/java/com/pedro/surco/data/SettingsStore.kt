@@ -20,7 +20,7 @@ data class AppSettings(
     val uiScale: Float = 1f,
     val visualizer: Boolean = false,
     val autoRescan: Boolean = true,
-    val scrobbleBroadcast: Boolean = true,
+    val scrobbleBroadcast: Boolean = false,
 )
 
 private data class SettingsBackup(
@@ -96,6 +96,12 @@ class SettingsStore(context: Context) {
 
     fun exportState(): String = gson.toJson(SettingsBackup(_settings.value, _musicFolder.value))
 
+    /** Fase de validación de la restauración: parsea sin tocar los ajustes actuales. */
+    fun canImportState(json: String): Boolean = runCatching {
+        val backup = gson.fromJson(json, SettingsBackup::class.java) ?: return false
+        backup.settings != null
+    }.getOrDefault(false)
+
     fun importState(json: String): Boolean = runCatching {
         val backup = gson.fromJson(json, SettingsBackup::class.java) ?: return false
         val loaded: AppSettings? = backup.settings
@@ -140,7 +146,12 @@ class SettingsStore(context: Context) {
         uiScale = prefs.getFloat(KEY_UI_SCALE, 1f).finiteClamped(0.85f, 1.3f, 1f),
         visualizer = prefs.getBoolean(KEY_VISUALIZER, false),
         autoRescan = prefs.getBoolean(KEY_AUTO_RESCAN, true),
-        scrobbleBroadcast = prefs.getBoolean(KEY_SCROBBLE_BROADCAST, true),
+        // Desactivado en instalaciones nuevas; si el usuario ya guardó su preferencia se respeta.
+        scrobbleBroadcast = if (prefs.contains(KEY_SCROBBLE_BROADCAST)) {
+            prefs.getBoolean(KEY_SCROBBLE_BROADCAST, false)
+        } else {
+            false
+        },
     )
 
     private fun persistSettings(s: AppSettings) {

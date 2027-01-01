@@ -663,17 +663,18 @@ class SurcoViewModel(application: Application) : AndroidViewModel(application) {
                         audioFxJson = app.audioFxController.exportState(),
                         settingsJson = app.settingsStore.exportState(),
                         scrobbleJson = app.scrobbleRepository.exportState(),
+                        playbackQueue = app.playbackPrefs.load().takeIf { it.queueIds.isNotEmpty() },
                     )
                     val stream = app.contentResolver.openOutputStream(uri) ?: error("No se pudo abrir el archivo de destino")
                     stream.use { BackupManager.writeZip(payload, it) }
                 }
             }
-            outcome.onSuccess { toast("Copia de seguridad exportada") }
+            outcome.onSuccess { toast("Copia de seguridad exportada sin credenciales de scrobbling") }
                 .onFailure { toast("No se pudo exportar la copia: ${it.message ?: "error de escritura"}") }
         }
     }
 
-    fun importBackup(uri: Uri) {
+    fun importBackup(uri: Uri, includeScrobbleCredentials: Boolean = false) {
         viewModelScope.launch {
             val outcome = withContext(Dispatchers.IO) {
                 runCatching {
@@ -690,11 +691,39 @@ class SurcoViewModel(application: Application) : AndroidViewModel(application) {
                         BackupManager.buildIdRemap(refs, currentTracks)
                     } else null
                     val matched = if (remap != null) BackupManager.countMatched(refs, remap) else 0
+                    // Fase 1: validar todas las secciones antes de tocar nada. Una copia con
+                    // cualquier bloque presente pero ilegible no se aplica a medias.
+                    if (!library.canRestoreCollectionsJson(collectionsJson, remap)) {
+                        error("No se pudieron leer las colecciones")
+                    }
+                    payload.equalizerJson?.takeIf { it.isNotBlank() }?.let {
+                        if (!app.equalizerController.canImportState(it)) error("No se pudo leer el ecualizador de la copia")
+                    }
+                    payload.audioFxJson?.takeIf { it.isNotBlank() }?.let {
+                        if (!app.audioFxController.canImportState(it)) error("No se pudieron leer los efectos de la copia")
+                    }
+                    payload.settingsJson?.takeIf { it.isNotBlank() }?.let {
+                        if (!app.settingsStore.canImportState(it)) error("No se pudieron leer los ajustes de la copia")
+                    }
+                    payload.scrobbleJson?.takeIf { it.isNotBlank() }?.let {
+                        if (!app.scrobbleRepository.canImportState(it, includeScrobbleCredentials)) {
+                            error("No se pudieron leer los datos de scrobbling de la copia")
+                        }
+                    }
+                    val restoredQueue = payload.playbackQueue?.let { BackupManager.remapSavedPlayback(it, remap) }
+                    // Fase 2: aplicar. Todo lo de la fase 1 ya parseó, así que esto no debería fallar.
                     if (!library.restoreCollectionsJson(collectionsJson, remap)) error("No se pudieron leer las colecciones")
                     payload.equalizerJson?.takeIf { it.isNotBlank() }?.let { app.equalizerController.importState(it) }
                     payload.audioFxJson?.takeIf { it.isNotBlank() }?.let { app.audioFxController.importState(it) }
                     payload.settingsJson?.takeIf { it.isNotBlank() }?.let { app.settingsStore.importState(it) }
-                    payload.scrobbleJson?.takeIf { it.isNotBlank() }?.let { app.scrobbleRepository.importState(it) }
+                    payload.scrobbleJson?.takeIf { it.isNotBlank() }?.let {
+                        app.scrobbleRepository.importState(it, includeCredentials = includeScrobbleCredentials)
+                    }
+                    if (restoredQueue != null) {
+                        if (restoredQueue.queueIds.isEmpty()) app.playbackPrefs.clear()
+                        else app.playbackPrefs.saveQueue(restoredQueue)
+                    }
+                    library.flushPersistence()
                     "Copia restaurada · $matched de ${refs.size} pistas enlazadas"
                 }
             }
@@ -704,6 +733,24 @@ class SurcoViewModel(application: Application) : AndroidViewModel(application) {
             }.onFailure { error ->
                 toast("No se pudo importar la copia: ${error.message ?: "archivo no válido"}")
             }
+        }
+    }
+
+    // ---------------------------------------------------------------------
+    // Carátula personalizada de álbum (decodifica y escribe en IO, nunca en el hilo de UI)
+    // ---------------------------------------------------------------------
+
+    fun setCustomCover(albumKey: String, bytes: ByteArray) {
+        viewModelScope.launch {
+            val ok = withContext(Dispatchers.IO) { library.setCustomCover(albumKey, bytes) }
+            toast(if (ok) "Carátula del álbum actualizada" else "No se pudo guardar la carátula")
+        }
+    }
+
+    fun clearCustomCover(albumKey: String) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { library.clearCustomCover(albumKey) }
+            toast("Carátula personalizada quitada")
         }
     }
 

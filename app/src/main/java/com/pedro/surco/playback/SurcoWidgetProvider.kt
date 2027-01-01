@@ -102,7 +102,7 @@ internal object WidgetRenderer {
             )
             views.setOnClickPendingIntent(
                 R.id.widget_root,
-                if (hasQueue) serviceIntent(context, PlaybackService.ACTION_WIDGET_TOGGLE, 204) else openAppIntent(context),
+                if (hasQueue) serviceIntent(context, WidgetAuth.ACTION_TOGGLE, 204) else openAppIntent(context),
             )
             return views
         }
@@ -134,10 +134,10 @@ internal object WidgetRenderer {
         // Sin cola guardada no hay nada que reanudar: el botón central abre la app.
         views.setOnClickPendingIntent(
             R.id.widget_play,
-            if (hasQueue) serviceIntent(context, PlaybackService.ACTION_WIDGET_TOGGLE, 201) else openAppIntent(context),
+            if (hasQueue) serviceIntent(context, WidgetAuth.ACTION_TOGGLE, 201) else openAppIntent(context),
         )
-        views.setOnClickPendingIntent(R.id.widget_next, serviceIntent(context, PlaybackService.ACTION_WIDGET_NEXT, 202))
-        views.setOnClickPendingIntent(R.id.widget_prev, serviceIntent(context, PlaybackService.ACTION_WIDGET_PREVIOUS, 203))
+        views.setOnClickPendingIntent(R.id.widget_next, serviceIntent(context, WidgetAuth.ACTION_NEXT, 202))
+        views.setOnClickPendingIntent(R.id.widget_prev, serviceIntent(context, WidgetAuth.ACTION_PREVIOUS, 203))
         return views
     }
 
@@ -154,7 +154,9 @@ internal object WidgetRenderer {
     }
 
     private fun serviceIntent(context: Context, action: String, requestCode: Int): PendingIntent {
-        val intent = Intent(context, PlaybackService::class.java).setAction(action)
+        val intent = Intent(context, PlaybackService::class.java)
+            .setAction(action)
+            .putExtra(WidgetAuth.EXTRA_TOKEN, WidgetAuth.token(context))
         return PendingIntent.getForegroundService(
             context,
             requestCode,
@@ -163,10 +165,28 @@ internal object WidgetRenderer {
         )
     }
 
+    // La carátula se decodificaba en cada refresco del ticker (cada 2 segundos) y tres veces
+    // por actualización completa (un tamaño por proveedor). Se conserva la última ya
+    // redondeada y se reutiliza mientras el archivo no cambie.
+    private var cachedArtKey: String? = null
+    private var cachedArt: Bitmap? = null
+
+    @Synchronized
     fun loadRoundedArt(path: String?, sizePx: Int, radiusPx: Float): Bitmap? {
         if (path.isNullOrBlank()) return null
         val file = File(path)
         if (!file.isFile) return null
+        val key = "$path|${file.lastModified()}|${file.length()}|$sizePx|$radiusPx"
+        if (key == cachedArtKey) cachedArt?.let { return it }
+        val decodedArt = decodeRoundedArt(path, sizePx, radiusPx)
+        val previous = cachedArt
+        cachedArtKey = key.takeIf { decodedArt != null }
+        cachedArt = decodedArt
+        if (decodedArt != null && previous != null && previous !== decodedArt) previous.recycle()
+        return decodedArt
+    }
+
+    private fun decodeRoundedArt(path: String, sizePx: Int, radiusPx: Float): Bitmap? {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(path, bounds)

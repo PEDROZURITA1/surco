@@ -28,7 +28,12 @@ import java.net.SocketTimeoutException
 import java.net.URL
 import java.net.URLEncoder
 import java.net.UnknownHostException
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.SSLException
 
 data class DownloadEntry(
@@ -68,8 +73,13 @@ class DownloadRepository(context: Context) {
     private val lock = Any()
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val jobs = mutableMapOf<Long, Job>()
-    private val pausedKeep = HashSet<Long>()
     private var lastId = 0L
+
+    // Un solo hilo para el historial: las escrituras quedan ordenadas y fuera del hilo
+    // llamante (pausar o reanudar desde la UI ya no toca disco en el hilo principal).
+    private val persistExecutor = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "surco-downloads-persist").apply { isDaemon = true }
+    }
 
     private val _entries = MutableStateFlow<List<DownloadEntry>>(emptyList())
     val entries: StateFlow<List<DownloadEntry>> = _entries.asStateFlow()
@@ -200,7 +210,12 @@ class DownloadRepository(context: Context) {
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "No se pudo leer la lista M3U ($url): ${e.message}")
-            updateEntry(id) { it.copy(status = STATUS_FAILED, errorMessage = friendlyError(e)) }
+            synchronized(lock) {
+                val current = _entries.value.firstOrNull { it.id == id }
+                if (current != null && current.status == STATUS_RUNNING) {
+                    replaceEntryLocked(id) { it.copy(status = STATUS_FAILED, errorMessage = friendlyError(e)) }
+                }
+            }
         } finally {
             synchronized(lock) { jobs.remove(id) }
             pump()
@@ -263,9 +278,12 @@ class DownloadRepository(context: Context) {
         }
 
         var cleanName = sanitizeFileName(rawName, extension)
-        if (cleanName.length > 110) {
-            val base = cleanName.substringBeforeLast('.').take(100).trim().trimEnd('.', ' ', '_')
-            cleanName = "${base.ifBlank { "audio" }}.$extension"
+        // Un componente de ruta no puede pasar de 255 bytes en ext4/f2fs: con caracteres de
+        // varios bytes, 110 caracteres ya se salen. Se recorta la base a 180 bytes UTF-8.
+        if (cleanName.toByteArray(Charsets.UTF_8).size > 200) {
+            val base = cleanName.substringBeforeLast('.')
+            val cut = truncateToUtf8Bytes(base, 180).trim().trimEnd('.', ' ', '_')
+            cleanName = "${cut.ifBlank { "audio" }}.$extension"
         }
 
         val id: Long
@@ -327,7 +345,6 @@ class DownloadRepository(context: Context) {
         synchronized(lock) {
             val entry = _entries.value.firstOrNull { it.id == id } ?: return
             if (entry.status != STATUS_RUNNING && entry.status != STATUS_PENDING) return
-            pausedKeep.add(id)
             replaceEntryLocked(id) { it.copy(status = STATUS_PAUSED) }
             jobToCancel = jobs[id]
         }
@@ -372,7 +389,6 @@ class DownloadRepository(context: Context) {
         synchronized(lock) {
             val entry = _entries.value.firstOrNull { it.id == id }
             val job = jobs.remove(id)
-            pausedKeep.remove(id)
             val remaining = _entries.value.filterNot { it.id == id }
             if (remaining.size != _entries.value.size) {
                 _entries.value = remaining
@@ -410,11 +426,13 @@ class DownloadRepository(context: Context) {
                 started = true
             }
         }
+        // Cada vez que arranca un job se reintenta el servicio en primer plano: si el sistema
+        // rechazó el arranque en segundo plano, aquí hay otra oportunidad ya con trabajo real.
+        if (started) notifyWorkChanged()
     }
 
     private suspend fun runDownload(id: Long, url: String, requestedName: String) {
         val temp = tempFile(requestedName)
-        synchronized(lock) { pausedKeep.remove(id) }
         var connection: HttpURLConnection? = null
         try {
             val dir = destinationDirectory()
@@ -454,10 +472,7 @@ class DownloadRepository(context: Context) {
                 val usable = dir.usableSpace
                 if (usable in 1L until total + (1L shl 20)) throw DownloadFailure("sin espacio suficiente")
             }
-            if (!updateEntry(id) {
-                    it.copy(status = STATUS_RUNNING, totalBytes = total, downloadedBytes = existing, errorMessage = null)
-                }
-            ) return
+            if (!markRunning(id, total, existing)) return
 
             var downloaded = existing
             var lastReport = 0L
@@ -486,35 +501,57 @@ class DownloadRepository(context: Context) {
             if (total > 0L && downloaded < total) throw DownloadFailure("la descarga se cortó antes de tiempo")
             if (downloaded <= 0L) throw DownloadFailure("el archivo llegó vacío")
 
-            val target = synchronized(lock) { uniqueTargetLocked(dir, requestedName) }
-            if (!temp.renameTo(target)) {
-                temp.copyTo(target, overwrite = false)
-                temp.delete()
-            }
+            // Renombrar y marcar el éxito dentro del mismo lock que usa pause(): o la pausa
+            // llega primero y el temporal se conserva tal cual, o la descarga ya terminó y
+            // pause() se encuentra un estado final y no hace nada.
+            val target = synchronized(lock) {
+                val entry = _entries.value.firstOrNull { it.id == id }
+                if (entry == null || entry.status == STATUS_PAUSED) {
+                    null
+                } else {
+                    val dest = uniqueTargetLocked(dir, requestedName)
+                    val renamed = temp.renameTo(dest) || runCatching {
+                        temp.copyTo(dest, overwrite = false)
+                        temp.delete()
+                        true
+                    }.getOrDefault(false)
+                    if (!renamed) throw DownloadFailure("no se pudo mover el archivo a Music/Surco")
+                    replaceEntryLocked(id) {
+                        it.copy(
+                            title = dest.name,
+                            status = STATUS_SUCCESSFUL,
+                            downloadedBytes = if (total > 0L) total else downloaded,
+                            totalBytes = if (total > 0L) total else downloaded,
+                            localUri = Uri.fromFile(dest).toString(),
+                            reason = 0,
+                            errorMessage = null,
+                        )
+                    }
+                    dest
+                }
+            } ?: return
             MediaScannerConnection.scanFile(
                 appContext,
                 arrayOf(target.absolutePath),
                 arrayOf(mimeType(target.extension.lowercase(Locale.ROOT))),
                 null,
             )
-            updateEntry(id) {
-                it.copy(
-                    title = target.name,
-                    status = STATUS_SUCCESSFUL,
-                    downloadedBytes = if (total > 0L) total else downloaded,
-                    totalBytes = if (total > 0L) total else downloaded,
-                    localUri = Uri.fromFile(target).toString(),
-                    reason = 0,
-                    errorMessage = null,
-                )
-            }
         } catch (e: CancellationException) {
-            val keepPart = synchronized(lock) { id in pausedKeep && _entries.value.any { it.id == id } }
+            // La pausa deja la entrada en STATUS_PAUSED: su parte descargada se conserva
+            // para reanudar con Range. Si la entrada ya no existe (se quitó), se borra el resto.
+            val keepPart = synchronized(lock) {
+                _entries.value.any { it.id == id && it.status == STATUS_PAUSED }
+            }
             if (!keepPart) runCatching { temp.delete() }
             throw e
         } catch (e: Exception) {
             Log.w(TAG, "Descarga fallida ($url): ${e.message}")
-            updateEntry(id) { it.copy(status = STATUS_FAILED, errorMessage = friendlyError(e)) }
+            synchronized(lock) {
+                val current = _entries.value.firstOrNull { it.id == id }
+                if (current != null && current.status != STATUS_PAUSED) {
+                    replaceEntryLocked(id) { it.copy(status = STATUS_FAILED, errorMessage = friendlyError(e)) }
+                }
+            }
         } finally {
             runCatching { connection?.disconnect() }
             synchronized(lock) { jobs.remove(id) }
@@ -546,7 +583,11 @@ class DownloadRepository(context: Context) {
                 if (location.isNullOrBlank() || ++redirects > 5) {
                     throw DownloadFailure("demasiadas redirecciones")
                 }
-                current = URL(current, location)
+                val next = URL(current, location)
+                if (!isRedirectAllowed(current.protocol, next.protocol)) {
+                    throw DownloadFailure("el servidor redirige de HTTPS a HTTP, lo que no está permitido")
+                }
+                current = next
                 continue
             }
             return OpenedConnection(connection, current.toString())
@@ -556,6 +597,19 @@ class DownloadRepository(context: Context) {
     // ---------------------------------------------------------------------
     // Estado y persistencia
     // ---------------------------------------------------------------------
+
+    /**
+     * Marca la entrada como en curso solo si sigue en cola. Si el usuario la pausó antes de
+     * que el job arrancara de verdad, devuelve false y el job se marcha sin tocar el estado:
+     * antes pisaba la pausa con STATUS_RUNNING y dejaba la entrada colgada sin job.
+     */
+    private fun markRunning(id: Long, total: Long, existing: Long): Boolean = synchronized(lock) {
+        val current = _entries.value.firstOrNull { it.id == id } ?: return false
+        if (current.status == STATUS_PAUSED) return false
+        replaceEntryLocked(id) {
+            it.copy(status = STATUS_RUNNING, totalBytes = total, downloadedBytes = existing, errorMessage = null)
+        }
+    }
 
     private fun updateEntry(id: Long, transform: (DownloadEntry) -> DownloadEntry): Boolean = synchronized(lock) {
         val current = _entries.value
@@ -601,25 +655,38 @@ class DownloadRepository(context: Context) {
         }.sortedByDescending { it.id }
         lastId = fixed.maxOfOrNull { it.id } ?: 0L
         _entries.value = fixed
-        if (changed) persistedLocked(fixed)
+        if (changed) persistLocked(fixed)
         if (fixed.any { it.status == STATUS_PENDING }) {
             runCatching { DownloadService.ensureRunning(appContext) }
         }
     }
 
+    /** Debe llamarse con [lock] tomado: serializa aquí y escribe en el ejecutor propio. */
     private fun persistLocked(entries: List<DownloadEntry>) {
-        persistedLocked(entries)
+        val json = gson.toJson(entries)
+        persistExecutor.execute {
+            runCatching { writeEntriesAtomic(json) }
+                .onFailure { Log.w(TAG, "No se pudo guardar el historial de descargas: ${it.message}") }
+        }
     }
 
-    private fun persistedLocked(entries: List<DownloadEntry>) {
-        runCatching {
-            val temp = File(appContext.filesDir, "downloads_v1.json.tmp")
-            temp.writeText(gson.toJson(entries), Charsets.UTF_8)
-            if (!temp.renameTo(entriesFile)) {
-                entriesFile.writeText(gson.toJson(entries), Charsets.UTF_8)
-                temp.delete()
+    /** Espera a que el ejecutor vacíe lo ya encolado. */
+    fun flushPersistence() {
+        runCatching { persistExecutor.submit { }.get(10, TimeUnit.SECONDS) }
+    }
+
+    private fun writeEntriesAtomic(json: String) {
+        val temp = File(appContext.filesDir, "downloads_v1.json.tmp")
+        try {
+            temp.writeText(json, Charsets.UTF_8)
+            try {
+                Files.move(temp.toPath(), entriesFile.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            } catch (e: AtomicMoveNotSupportedException) {
+                Files.move(temp.toPath(), entriesFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
             }
-        }.onFailure { Log.w(TAG, "No se pudo guardar el historial de descargas: ${it.message}") }
+        } finally {
+            temp.delete()
+        }
     }
 
     private fun notifyWorkChanged() {
@@ -681,12 +748,59 @@ class DownloadRepository(context: Context) {
         private const val MAX_CONCURRENT = 2
         private const val MAX_M3U_CHARS = 512_000
 
+        /** Una redirección HTTPS→HTTP degradaría la conexión: se rechaza siempre. */
+        internal fun isRedirectAllowed(fromProtocol: String, toProtocol: String): Boolean =
+            !(fromProtocol.equals("https", ignoreCase = true) && toProtocol.equals("http", ignoreCase = true))
+
+        /** True si el enlace es HTTP y apunta a una dirección local o privada (red de casa). */
+        internal fun isLocalHttpUrl(rawUrl: String): Boolean {
+            val uri = runCatching { java.net.URI(rawUrl.trim()) }.getOrNull() ?: return false
+            if (!uri.scheme.equals("http", ignoreCase = true)) return false
+            val host = uri.host?.lowercase(Locale.ROOT)?.trim('[', ']') ?: return false
+            if (host == "localhost" || host.endsWith(".local") || host == "::1") return true
+            val parts = host.split('.')
+            if (parts.size != 4) return false
+            val nums = parts.mapNotNull { it.toIntOrNull() }
+            if (nums.size != 4 || nums.any { it !in 0..255 }) return false
+            return nums[0] == 127 || nums[0] == 10 ||
+                (nums[0] == 192 && nums[1] == 168) ||
+                (nums[0] == 172 && nums[1] in 16..31)
+        }
+
+        /** Recorta por el final sin partir un carácter: como mucho [maxBytes] en UTF-8. */
+        internal fun truncateToUtf8Bytes(text: String, maxBytes: Int): String {
+            var bytes = 0
+            var end = text.length
+            var i = 0
+            while (i < text.length) {
+                val cp = text.codePointAt(i)
+                val size = when {
+                    cp < 0x80 -> 1
+                    cp < 0x800 -> 2
+                    cp < 0x10000 -> 3
+                    else -> 4
+                }
+                if (bytes + size > maxBytes) {
+                    end = i
+                    break
+                }
+                bytes += size
+                i += Character.charCount(cp)
+            }
+            return if (end == text.length) text else text.substring(0, end)
+        }
+
         /**
          * Limpia el nombre del archivo conservando siempre la extensión de audio. Nombres como
-         * ".flac", "flac" o "..flac" sin base pasan a "audio.flac".
+         * ".flac", "flac" o "..flac" sin base pasan a "audio.flac". También se normaliza a NFC
+         * y se retiran los controles de formato Unicode (marcas de dirección bidireccional,
+         * espacios de ancho cero…), que pueden falsear la extensión visible del nombre.
          */
         internal fun sanitizeFileName(rawName: String, extension: String): String {
-            val replaced = rawName.replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F]"), "_").trim()
+            val normalized = java.text.Normalizer.normalize(rawName, java.text.Normalizer.Form.NFC)
+            val replaced = normalized
+                .replace(Regex("[\\\\/:*?\"<>|\\u0000-\\u001F\\u007F-\\u009F\\u00AD\\u200B-\\u200F\\u202A-\\u202E\\u2060-\\u2064\\u2066-\\u2069\\uFEFF]"), "_")
+                .trim()
             val base = replaced.substringBeforeLast('.', "").trim().trim('.').trim().trimEnd('.').trim()
             if (base.isBlank()) return "audio.$extension"
             val reserved = setOf("CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9")

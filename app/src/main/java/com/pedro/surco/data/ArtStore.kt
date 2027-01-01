@@ -5,11 +5,18 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.MessageDigest
+import java.util.UUID
 import kotlin.math.max
 import kotlin.math.roundToInt
 
 object ArtStore {
+
+    /** Por encima de esto la imagen se descarta: nadie necesita una portada de 25 MB en RAM. */
+    private const val MAX_IMAGE_BYTES = 25 * 1024 * 1024
 
     fun artDir(context: Context): File = File(context.filesDir, "art").apply { mkdirs() }
 
@@ -25,7 +32,7 @@ object ArtStore {
      * Devuelve la ruta absoluta del archivo o null si la imagen no se puede leer.
      */
     fun saveArtwork(context: Context, key: String, bytes: ByteArray, maxSize: Int = 720): String? {
-        if (bytes.isEmpty()) return null
+        if (bytes.isEmpty() || bytes.size > MAX_IMAGE_BYTES) return null
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
@@ -52,19 +59,38 @@ object ArtStore {
             }
             val safeKey = key.replace(Regex("[^a-zA-Z0-9_\\-]"), "_")
             val output = File(artDir(context), "$safeKey.jpg")
-            FileOutputStream(output).use { stream ->
-                scaled.compress(Bitmap.CompressFormat.JPEG, 88, stream)
+            // Escritura atómica: el JPEG se vuelca a un temporal del mismo directorio y se
+            // renombra encima del destino, sin borrar antes el archivo que está en uso.
+            val tmp = File(output.parentFile, "$safeKey.jpg.tmp-${UUID.randomUUID()}")
+            try {
+                FileOutputStream(tmp).use { stream ->
+                    if (!scaled.compress(Bitmap.CompressFormat.JPEG, 88, stream)) return null
+                }
+                try {
+                    Files.move(tmp.toPath(), output.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } catch (e: AtomicMoveNotSupportedException) {
+                    Files.move(tmp.toPath(), output.toPath(), StandardCopyOption.REPLACE_EXISTING)
+                }
+            } finally {
+                tmp.delete()
+                if (scaled !== decoded) scaled.recycle()
+                decoded.recycle()
             }
-            if (scaled !== decoded) scaled.recycle()
-            decoded.recycle()
             output.absolutePath
         }.getOrNull()
     }
 
+    /**
+     * Borra las portadas extraídas que ya no referencia ninguna pista. Las personalizadas
+     * (`custom_…`) no vienen en las rutas de las pistas, así que se conservan aquí: su
+     * ciclo de vida lo lleva LibraryRepository al quitarlas o al restaurar una copia.
+     */
     fun cleanup(context: Context, referencedPaths: Set<String>) {
         runCatching {
             artDir(context).listFiles()?.forEach { file ->
-                if (file.isFile && file.absolutePath !in referencedPaths) file.delete()
+                if (file.isFile && !file.name.startsWith("custom_") && file.absolutePath !in referencedPaths) {
+                    file.delete()
+                }
             }
         }
     }

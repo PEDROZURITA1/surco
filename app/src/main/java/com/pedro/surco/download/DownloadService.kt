@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.content.ContextCompat
 import com.pedro.surco.MainActivity
@@ -77,9 +78,11 @@ class DownloadService : Service() {
 
     private fun startForegroundInternal(active: List<DownloadEntry>) {
         val notification = buildNotification(active)
+        // No se traga el fallo en silencio: si startForeground no puede entrar, el sistema
+        // puede matar el proceso a mitad de descarga y conviene que quede en el log.
         runCatching {
             startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
-        }
+        }.onFailure { Log.w(TAG, "No se pudo pasar el servicio de descargas a primer plano: ${it.message}") }
     }
 
     private fun buildNotification(active: List<DownloadEntry>): Notification {
@@ -149,12 +152,17 @@ class DownloadService : Service() {
     }
 
     companion object {
+        private const val TAG = "SurcoDownloadService"
         const val CHANNEL_ID = "surco_descargas"
         const val NOTIFICATION_ID = 4103
 
         fun ensureRunning(context: Context) {
             runCatching {
                 ContextCompat.startForegroundService(context, Intent(context, DownloadService::class.java))
+            }.onFailure {
+                // En segundo plano Android puede rechazar el arranque; la descarga sigue en
+                // la cola y el próximo enqueue o pump() vuelve a intentarlo ya en primer plano.
+                Log.w(TAG, "No se pudo arrancar el servicio de descargas: ${it.message}")
             }
         }
     }

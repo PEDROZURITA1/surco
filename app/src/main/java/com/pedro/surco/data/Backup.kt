@@ -29,6 +29,8 @@ data class BackupPayload(
     val audioFxJson: String? = null,
     val settingsJson: String? = null,
     val scrobbleJson: String? = null,
+    /** Cola pendiente de reproducción del dispositivo origen, con IDs a remapear al importar. */
+    val playbackQueue: SavedPlayback? = null,
 )
 
 /**
@@ -51,6 +53,9 @@ object BackupManager {
     /** Tope de tamaño del JSON descomprimido: evita que un ZIP malicioso agote la memoria. */
     private const val MAX_JSON_BYTES = 8 * 1024 * 1024
 
+    /** Tope de referencias de pista: ninguna biblioteca real entra en 8 MB con más filas. */
+    const val MAX_TRACK_REFS = 100_000
+
     fun readZip(input: InputStream): BackupPayload? = runCatching {
         ZipInputStream(input).use { zip ->
             var entry = zip.nextEntry
@@ -58,7 +63,7 @@ object BackupManager {
                 if (!entry.isDirectory && entry.name == ENTRY_NAME) {
                     val bytes = readLimited(zip, MAX_JSON_BYTES) ?: return@use null
                     val payload = gson.fromJson(String(bytes, Charsets.UTF_8), BackupPayload::class.java)
-                    return@use payload
+                    return@use payload?.takeIf { it.tracks.size <= MAX_TRACK_REFS }
                 }
                 entry = zip.nextEntry
             }
@@ -88,6 +93,7 @@ object BackupManager {
         audioFxJson: String?,
         settingsJson: String?,
         scrobbleJson: String?,
+        playbackQueue: SavedPlayback? = null,
     ): BackupPayload = BackupPayload(
         version = 1,
         createdAt = System.currentTimeMillis(),
@@ -98,6 +104,7 @@ object BackupManager {
         audioFxJson = audioFxJson,
         settingsJson = settingsJson,
         scrobbleJson = scrobbleJson,
+        playbackQueue = playbackQueue,
     )
 
     /**
@@ -138,6 +145,44 @@ object BackupManager {
     }
 
     fun countMatched(refs: List<BackupTrackRef>, remap: Map<String, String>): Int = refs.count { it.id in remap }
+
+    /**
+     * Traduce los IDs de una cola guardada y recoloca el índice en la pista que ocupaba ese
+     * hueco. Si la pista actual se perdió en el remapeo, el índice cae en su sitio más cercano.
+     */
+    fun remapSavedQueue(queue: SavedQueue, remap: Map<String, String>?): SavedQueue {
+        val original = (queue.trackIds as List<String>?).orEmpty()
+        val mapped = original.mapNotNull { id -> if (remap == null) id else remap[id] }
+        val currentMapped = queue.index.let { idx ->
+            original.getOrNull(idx)?.let { id -> if (remap == null) id else remap[id] }
+        }
+        val newIndex = currentMapped?.let { mapped.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        return queue.copy(
+            trackIds = mapped,
+            index = newIndex.coerceIn(0, (mapped.size - 1).coerceAtLeast(0)),
+            positionMs = queue.positionMs.coerceAtLeast(0L),
+        )
+    }
+
+    /** Igual que [remapSavedQueue] para la cola pendiente de reproducción del servicio. */
+    fun remapSavedPlayback(saved: SavedPlayback, remap: Map<String, String>?): SavedPlayback {
+        val original = (saved.queueIds as List<String>?).orEmpty()
+        val mapped = original.mapNotNull { id -> if (remap == null) id else remap[id] }
+        val currentMapped = saved.index.let { idx ->
+            original.getOrNull(idx)?.let { id -> if (remap == null) id else remap[id] }
+        }
+        val newIndex = currentMapped?.let { mapped.indexOf(it) }?.takeIf { it >= 0 } ?: 0
+        return saved.copy(
+            queueIds = mapped,
+            index = newIndex.coerceIn(0, (mapped.size - 1).coerceAtLeast(0)),
+            positionMs = saved.positionMs.coerceAtLeast(0L),
+        )
+    }
+
+    /** Las copias nuevas no llevan credenciales; las antiguas sí y requieren confirmación. */
+    fun containsScrobbleCredentials(payload: BackupPayload): Boolean =
+        payload.scrobbleJson?.takeIf { it.isNotBlank() }
+            ?.let { ScrobbleBackupCodec.containsCredentials(it) } == true
 
     private fun key(folder: String, file: String): String =
         folder.lowercase(Locale.ROOT) + "/" + file.lowercase(Locale.ROOT)

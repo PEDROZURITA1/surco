@@ -31,6 +31,7 @@ import androidx.media3.session.SessionError
 import androidx.media3.session.SessionResult
 import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.SettableFuture
 import com.pedro.surco.MainActivity
 import com.pedro.surco.R
 import com.pedro.surco.SurcoApp
@@ -61,9 +62,11 @@ class PlaybackService : MediaLibraryService() {
     private var session: MediaLibrarySession? = null
     private val handler = Handler(Looper.getMainLooper())
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var restoring = false
     private var tickerRunning = false
     private var tickCount = 0
+    private var hadStartCommand = false
 
     // Fundido de entrada y salida
     private var fadeRunning = false
@@ -103,7 +106,9 @@ class PlaybackService : MediaLibraryService() {
                 return
             }
             tickCount++
-            saveProgressOnly()
+            // La posición se guardaba cada segundo; con cada 5 basta para tolerar un cierre
+            // brusco sin machacar el disco cada segundo. Al pausar, stopTicker guarda la exacta.
+            if (tickCount % 5 == 0) saveProgressOnly()
             maybeRecordPlay()
             updateLyricsLine()
             if (tickCount % 2 == 0) {
@@ -200,8 +205,17 @@ class PlaybackService : MediaLibraryService() {
             .setSessionActivity(sessionActivity)
             .build()
 
-        restoreSavedQueue()
-        selectTrackForCurrent()
+        // Cargar la biblioteca (JSON de disco) fuera del hilo principal del servicio; la
+        // restauración de la cola y el resto ya se hace al volver al hilo principal.
+        ioScope.launch {
+            app.libraryRepository.loadIfNeeded()
+            handler.post {
+                if (::player.isInitialized) {
+                    restoreSavedQueue()
+                    selectTrackForCurrent()
+                }
+            }
+        }
 
         scope.launch {
             combine(app.settingsStore.preferredOutputId, app.audioOutputManager.devices) { id, devices -> id to devices }
@@ -220,21 +234,28 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
-    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? = session
-
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            ACTION_WIDGET_TOGGLE -> {
-                handleWidgetCommand(startId) { handleToggle() }
-                return START_STICKY
+        val firstStart = !hadStartCommand
+        hadStartCommand = true
+        if (WidgetAuth.isWidgetAction(intent?.action)) {
+            if (!WidgetAuth.isValid(this, intent)) {
+                // Un Intent externo sin token no debe dejar el servicio arrancado en frío.
+                if (firstStart) stopSelf(startId)
+                return START_NOT_STICKY
             }
-            ACTION_WIDGET_NEXT -> {
-                handleWidgetCommand(startId) { handleNext() }
-                return START_STICKY
-            }
-            ACTION_WIDGET_PREVIOUS -> {
-                handleWidgetCommand(startId) { handlePrevious() }
-                return START_STICKY
+            when (intent?.action) {
+                WidgetAuth.ACTION_TOGGLE -> {
+                    handleWidgetCommand(startId) { handleToggle() }
+                    return START_STICKY
+                }
+                WidgetAuth.ACTION_NEXT -> {
+                    handleWidgetCommand(startId) { handleNext() }
+                    return START_STICKY
+                }
+                WidgetAuth.ACTION_PREVIOUS -> {
+                    handleWidgetCommand(startId) { handlePrevious() }
+                    return START_STICKY
+                }
             }
         }
         return super.onStartCommand(intent, flags, startId)
@@ -261,6 +282,21 @@ class PlaybackService : MediaLibraryService() {
         }
     }
 
+    override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
+        val current = session ?: return null
+        return if (isAllowedController(current, controllerInfo)) current else null
+    }
+
+    private fun isAllowedController(session: MediaSession, controller: MediaSession.ControllerInfo): Boolean =
+        PlaybackControllerPolicy.isAllowed(
+            ownPackage = packageName,
+            packageName = controller.packageName,
+            isTrusted = controller.isTrusted,
+            mediaNotification = session.isMediaNotificationController(controller),
+            automotive = session.isAutomotiveController(controller),
+            autoCompanion = session.isAutoCompanionController(controller),
+        )
+
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         if (::player.isInitialized) {
@@ -274,6 +310,7 @@ class PlaybackService : MediaLibraryService() {
             player.release()
         }
         scope.cancel()
+        ioScope.cancel()
         super.onDestroy()
     }
 
@@ -287,14 +324,21 @@ class PlaybackService : MediaLibraryService() {
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
         ): MediaSession.ConnectionResult {
+            if (!isAllowedController(session, controller)) {
+                return MediaSession.ConnectionResult.reject()
+            }
             // Media3 solo deja enviar un comando propio si la sesión lo anuncia al
-            // controlador al conectarse. Se parte de los comandos de sesión y biblioteca
-            // para no romper Android Auto ni los exploradores externos.
+            // controlador al conectarse. Los comandos propios solo se anuncian a la app;
+            // el resto recibe los comandos estándar de sesión y biblioteca.
             val commands = MediaSession.ConnectionResult.DEFAULT_SESSION_AND_LIBRARY_COMMANDS
                 .buildUpon()
-                .add(SessionCommand(CMD_PAUSE_AT_END, Bundle.EMPTY))
-                .add(SessionCommand(CMD_AB_REPEAT, Bundle.EMPTY))
-                .add(SessionCommand(CMD_PAUSE_AT_INDEX, Bundle.EMPTY))
+                .apply {
+                    if (PlaybackControllerPolicy.canUseAppCommands(packageName, controller.packageName)) {
+                        add(SessionCommand(CMD_PAUSE_AT_END, Bundle.EMPTY))
+                        add(SessionCommand(CMD_AB_REPEAT, Bundle.EMPTY))
+                        add(SessionCommand(CMD_PAUSE_AT_INDEX, Bundle.EMPTY))
+                    }
+                }
                 .build()
             return MediaSession.ConnectionResult.AcceptedResultBuilder(session)
                 .setAvailableSessionCommands(commands)
@@ -307,6 +351,9 @@ class PlaybackService : MediaLibraryService() {
             customCommand: SessionCommand,
             args: Bundle,
         ): ListenableFuture<SessionResult> {
+            if (!PlaybackControllerPolicy.canUseAppCommands(packageName, controller.packageName)) {
+                return Futures.immediateFuture(SessionResult(SessionError.ERROR_PERMISSION_DENIED))
+            }
             when (customCommand.customAction) {
                 CMD_PAUSE_AT_END -> {
                     player.pauseAtEndOfMediaItems = args.getBoolean(ARG_ENABLED, false)
@@ -357,21 +404,18 @@ class PlaybackService : MediaLibraryService() {
         override fun onPlaybackResumption(
             session: MediaSession,
             controller: MediaSession.ControllerInfo,
-        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> {
+        ): ListenableFuture<MediaSession.MediaItemsWithStartPosition> = libraryFuture {
             val saved = app.playbackPrefs.load()
             app.libraryRepository.loadIfNeeded()
             val tracks = app.libraryRepository.tracksByIds(saved.queueIds)
             val items = tracks.map { itemFor(it) }
             if (items.isEmpty()) {
-                return Futures.immediateFuture(
-                    MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
-                )
-            }
-            val currentId = saved.queueIds.getOrNull(saved.index)
-            val startIndex = tracks.indexOfFirst { it.id == currentId }.let { if (it < 0) 0 else it }
-            return Futures.immediateFuture(
+                MediaSession.MediaItemsWithStartPosition(emptyList(), 0, 0L)
+            } else {
+                val currentId = saved.queueIds.getOrNull(saved.index)
+                val startIndex = tracks.indexOfFirst { it.id == currentId }.let { if (it < 0) 0 else it }
                 MediaSession.MediaItemsWithStartPosition(items, startIndex, saved.positionMs.coerceAtLeast(0L))
-            )
+            }
         }
 
         // -----------------------------------------------------------------
@@ -382,25 +426,25 @@ class PlaybackService : MediaLibraryService() {
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
             params: MediaLibraryService.LibraryParams?,
-        ): ListenableFuture<LibraryResult<MediaItem>> {
+        ): ListenableFuture<LibraryResult<MediaItem>> = libraryFuture {
             app.libraryRepository.loadIfNeeded()
-            return Futures.immediateFuture(LibraryResult.ofItem(folderItem(MediaTree.rootItem()), params))
+            LibraryResult.ofItem(folderItem(MediaTree.rootItem()), params)
         }
 
         override fun onGetItem(
             session: MediaLibrarySession,
             browser: MediaSession.ControllerInfo,
             itemId: String,
-        ): ListenableFuture<LibraryResult<MediaItem>> {
+        ): ListenableFuture<LibraryResult<MediaItem>> = libraryFuture {
             app.libraryRepository.loadIfNeeded()
             val node = MediaTree.item(itemId, app.libraryRepository.state.value)
-                ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
+                ?: return@libraryFuture LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
             val item = if (node.trackId != null) {
                 app.libraryRepository.findTrack(node.trackId)?.let { itemFor(it) }
             } else {
                 folderItem(node)
-            } ?: return Futures.immediateFuture(LibraryResult.ofError(SessionError.ERROR_BAD_VALUE))
-            return Futures.immediateFuture(LibraryResult.ofItem(item, null))
+            } ?: return@libraryFuture LibraryResult.ofError(SessionError.ERROR_BAD_VALUE)
+            LibraryResult.ofItem(item, null)
         }
 
         override fun onGetChildren(
@@ -410,7 +454,7 @@ class PlaybackService : MediaLibraryService() {
             page: Int,
             pageSize: Int,
             params: MediaLibraryService.LibraryParams?,
-        ): ListenableFuture<LibraryResult<com.google.common.collect.ImmutableList<MediaItem>>> {
+        ): ListenableFuture<LibraryResult<com.google.common.collect.ImmutableList<MediaItem>>> = libraryFuture {
             app.libraryRepository.loadIfNeeded()
             val nodes = MediaTree.children(parentId, app.libraryRepository.state.value)
             val from = page.coerceAtLeast(0) * pageSize.coerceAtLeast(0)
@@ -423,7 +467,7 @@ class PlaybackService : MediaLibraryService() {
                     items.add(folderItem(node))
                 }
             }
-            return Futures.immediateFuture(LibraryResult.ofItemList(items, params))
+            LibraryResult.ofItemList(items, params)
         }
 
         override fun onSearch(
@@ -432,7 +476,20 @@ class PlaybackService : MediaLibraryService() {
             query: String,
             params: MediaLibraryService.LibraryParams?,
         ): ListenableFuture<LibraryResult<Void>> {
-            return Futures.immediateFuture(LibraryResult.ofVoid(params))
+            val future = SettableFuture.create<LibraryResult<Void>>()
+            ioScope.launch {
+                val count = runCatching {
+                    app.libraryRepository.loadIfNeeded()
+                    searchTrackItems(query).size
+                }.getOrDefault(0)
+                handler.post {
+                    // Sin este aviso, el controlador externo (Asistente, Android Auto) nunca
+                    // pide las páginas: onGetSearchResult no se invocaba desde fuera.
+                    runCatching { session.notifySearchResultChanged(browser, query, count, params) }
+                    future.set(LibraryResult.ofVoid(params))
+                }
+            }
+            return future
         }
 
         override fun onGetSearchResult(
@@ -442,15 +499,28 @@ class PlaybackService : MediaLibraryService() {
             page: Int,
             pageSize: Int,
             params: MediaLibraryService.LibraryParams?,
-        ): ListenableFuture<LibraryResult<com.google.common.collect.ImmutableList<MediaItem>>> {
+        ): ListenableFuture<LibraryResult<com.google.common.collect.ImmutableList<MediaItem>>> = libraryFuture {
             app.libraryRepository.loadIfNeeded()
-            val nodes = MediaTree.search(query, app.libraryRepository.state.value, limit = 120)
+            val all = searchTrackItems(query)
             val from = page.coerceAtLeast(0) * pageSize.coerceAtLeast(0)
-            val pageNodes = if (pageSize <= 0) nodes.drop(from) else nodes.drop(from).take(pageSize)
-            val items = pageNodes.mapNotNull { node ->
-                node.trackId?.let { app.libraryRepository.findTrack(it) }?.let { itemFor(it) }
-            }
-            return Futures.immediateFuture(LibraryResult.ofItemList(items, params))
+            val pageItems = if (pageSize <= 0) all.drop(from) else all.drop(from).take(pageSize)
+            LibraryResult.ofItemList(pageItems, params)
+        }
+    }
+
+    /** Ejecuta [block] fuera del hilo principal y entrega el resultado como future de sesión. */
+    private fun <T> libraryFuture(block: () -> T): ListenableFuture<T> {
+        val future = SettableFuture.create<T>()
+        ioScope.launch {
+            runCatching(block).onSuccess { future.set(it) }.onFailure { future.setException(it) }
+        }
+        return future
+    }
+
+    private fun searchTrackItems(query: String): List<MediaItem> {
+        val nodes = MediaTree.search(query, app.libraryRepository.state.value, limit = 120)
+        return nodes.mapNotNull { node ->
+            node.trackId?.let { app.libraryRepository.findTrack(it) }?.let { itemFor(it) }
         }
     }
 
@@ -839,6 +909,10 @@ class PlaybackService : MediaLibraryService() {
     }
 
     private fun stopTicker() {
+        if (tickerRunning && ::player.isInitialized) {
+            // Último guardado exacto al parar; el periódico puede ir cada 5 segundos.
+            runCatching { saveProgressOnly() }
+        }
         tickerRunning = false
         handler.removeCallbacks(ticker)
     }
@@ -922,10 +996,6 @@ class PlaybackService : MediaLibraryService() {
         const val ARG_START_MS = "start_ms"
         const val ARG_END_MS = "end_ms"
         const val ARG_INDEX = "index"
-
-        const val ACTION_WIDGET_TOGGLE = "com.pedro.surco.action.WIDGET_TOGGLE"
-        const val ACTION_WIDGET_NEXT = "com.pedro.surco.action.WIDGET_NEXT"
-        const val ACTION_WIDGET_PREVIOUS = "com.pedro.surco.action.WIDGET_PREVIOUS"
 
         // Acciones estándar que escuchan los scrobblers de Android
         const val ACTION_METACHANGED = "com.android.music.metachanged"

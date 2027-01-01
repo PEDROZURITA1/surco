@@ -286,6 +286,11 @@ class AudioFxController(context: Context) {
     @Synchronized
     fun exportState(): String = gson.toJson(FxBackup(_replayGain.value, _fx.value.copy(revision = 0L)))
 
+    /** Fase de validación de la restauración: parsea sin tocar el estado actual. */
+    @Synchronized
+    fun canImportState(json: String): Boolean =
+        runCatching { gson.fromJson(json, FxBackup::class.java) != null }.getOrDefault(false)
+
     @Synchronized
     fun importState(json: String): Boolean = runCatching {
         val backup = gson.fromJson(json, FxBackup::class.java) ?: return false

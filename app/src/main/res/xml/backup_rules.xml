@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copia automática de Android 10 y 11: nunca incluir credenciales de scrobbling. -->
+<full-backup-content>
+    <exclude
+        domain="sharedpref"
+        path="surco_scrobble.xml" />
+    <exclude
+        domain="sharedpref"
+        path="surco_widget_auth.xml" />
+</full-backup-content>
